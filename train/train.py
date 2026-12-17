@@ -1,4 +1,4 @@
-"""usage: train.py name width layers vocabulary steps batch"""
+"""Train one model on the prepared stories. usage: train.py name width layers vocabulary steps batch"""
 import json
 import math
 import sys

@@ -15,8 +15,9 @@ import numpy as np
 from tokenizers import Regex, Tokenizer, models, pre_tokenizers, trainers
 
 T = 128
-FIX = {"“": '"', "”": '"', "‘": "'", "’": "'", "—": " - ",
-       "–": "-", "…": "...", " ": " ", "​": ""}
+# curly quotes, long dashes, three dots, hard space, zero-width space
+FIX = {"\u201c": '"', "\u201d": '"', "\u2018": "'", "\u2019": "'", "\u2014": " - ",
+       "\u2013": "-", "\u2026": "...", "\u00a0": " ", "\u200b": ""}
 OK = re.compile(r"[\n -~]*\Z")
 
 

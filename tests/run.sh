@@ -3,7 +3,7 @@
 # Needs clang, python3 and cargo (Linux, or WSL on Windows).
 set -e
 cd "$(dirname "$0")/.."
-cargo build --release
+cargo build --release --locked
 BIN="${CARGO_TARGET_DIR:-target}/release"
 for m in model/*.bin; do
   sh program/build.sh "$m"

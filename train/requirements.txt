@@ -1,10 +1,10 @@
-# Exact versions used for training (Python 3.13.13). torch and numpy came from PyTorch's own index, the rest from PyPI:
+# Exact versions used for training (Python 3.13.13). torch comes from PyTorch's own index, the rest is on PyPI:
 #   pip install -r requirements.txt --index-url https://download.pytorch.org/whl/cu128 --extra-index-url https://pypi.org/simple
 # The three we use:
 torch==2.11.0+cu128
 numpy==2.5.5
 tokenizers==0.23.3
-# What those three pull in:
+# What torch and tokenizers pull in (docs/packages.md says which needs which):
 anyio==4.16.0
 click==8.5.1
 colorama==0.4.6
