@@ -2,12 +2,22 @@
  * srok.c - a small language model that runs inside a Solana program.
  *
  * Whole numbers only. Weights are 4 bits. No system calls, no library.
- * One instruction runs a given number of steps and leaves the rest of the
- * work in the session account, so a word can be spread over transactions.
+ * The weights sit in one account, a conversation in another. One instruction
+ * runs a given number of steps and leaves the rest of the work in the
+ * conversation, so a word can be spread over several transactions.
  *
- * accounts: 0 model   (read only, owned by this program)
- *           1 session (writable, owned by this program)
- * data:     u32 steps to run, u32 step number expected at the start
+ * Instruction data starts with a u64 that says what to do:
+ *
+ *   0 RUN    model, conversation (writable)        u32 steps, u32 next step
+ *   1 WRITE  model (writable), owner (signs)       u64 offset, then the bytes
+ *   2 SEAL   model (writable), owner (signs)       weights can never change again
+ *   3 OPEN   conversation (writable), user (signs) u64 n, then n tokens (u16)
+ *   4 CLOSE  conversation (writable), user (signs, writable)   deposit back
+ *
+ * Both accounts must belong to this program. The first WRITE to an empty
+ * account makes the signer its owner. RUN only works on a sealed model, and
+ * anyone may send it: the result does not depend on who pays.
+ * Errors are small numbers, see the returns below.
  */
 typedef unsigned char      u8;
 typedef unsigned short     u16;
@@ -364,19 +374,80 @@ INL int same(const u64 *a, const u64 *b)
     return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
 }
 
-__attribute__((section(".text"))) u64 entrypoint(const u8 *in)
+enum { RUN, WRITE, SEAL, OPEN, CLOSE };
+#define HEADER 72               /* bytes of model_t before the weights */
+
+__attribute__((section(".text"))) u64 entrypoint(u8 *in)
 {
     if (*(const u64 *)in != 2) return 1;
-    const acct_t *m = (const acct_t *)(in + 8);
-    if (m->len != sizeof(model_t)) return 10;
-    const acct_t *s = (const acct_t *)after(m);
-    if (s->dup != 0xff || s->len != sizeof(session_t) || !s->writable) return 11;
-    const u8 *p = after(s);
-    if (*(const u64 *)p != 8) return 12;
-    const u32 *arg = (const u32 *)(p + 8);
-    const u64 *id = (const u64 *)(p + 16);
-    if (!same(m->owner, id) || !same(s->owner, id)) return 13;
-    return run((const model_t *)m->data, (session_t *)s->data, arg[0], arg[1]);
+    acct_t *a = (acct_t *)(in + 8);
+    if (a->dup != 0xff) return 1;
+    acct_t *b = (acct_t *)after(a);
+    if (b->dup != 0xff) return 1;
+    const u8 *p = after(b);
+    u64 len = *(const u64 *)p;
+    if (len < 8 || (len & 7)) return 12;
+    const u64 *arg = (const u64 *)(p + 8);
+    const u64 *id = (const u64 *)(p + 8 + len);
+    if (!same(a->owner, id)) return 13;
+    u64 what = arg[0];
+
+    if (what == RUN) {
+        if (len != 16 || a->len != sizeof(model_t)) return 10;
+        if (!same(b->owner, id) || b->len != sizeof(session_t) || !b->writable) return 11;
+        const u32 *n = (const u32 *)(arg + 1);
+        return run((const model_t *)a->data, (session_t *)b->data, n[0], n[1]);
+    }
+    if (!a->writable || !b->signer) return 14;
+
+    if (what == WRITE || what == SEAL) {
+        if (a->len != sizeof(model_t)) return 10;
+        model_t *m = (model_t *)a->data;
+        if (m->magic == 0) {
+            m->magic = MAGIC; m->d = D; m->l = L; m->v = V;
+            UNROLL for (int i = 0; i < 4; i++) m->owner[i] = b->key[i];
+        }
+        if (m->magic != MAGIC || !same(m->owner, b->key)) return 20;
+        if (m->sealed) return 21;
+        if (what == SEAL) {
+            if (len != 8) return 12;
+            m->sealed = 1;
+            return 0;
+        }
+        if (len < 24) return 12;
+        u64 off = arg[1], n = (len - 16) / 8;
+        if ((off & 7) || off < HEADER || off > sizeof(model_t) || n > (sizeof(model_t) - off) / 8) return 22;
+        u64 *to = (u64 *)(a->data + off);
+        for (u64 i = 0; i < n; i++) to[i] = arg[2 + i];
+        return 0;
+    }
+
+    if (a->len != sizeof(session_t)) return 11;
+    session_t *s = (session_t *)a->data;
+    if (s->magic != 0 && (s->magic != MAGIC || !same(s->user, b->key))) return 30;
+
+    if (what == OPEN) {
+        if (len < 16) return 12;
+        u64 n = arg[1];
+        if (n < 1 || n >= T || len < 16 + ((2 * n + 7) & ~7ULL)) return 31;
+        const u16 *t = (const u16 *)(arg + 2);
+        for (u64 i = 0; i < n; i++) {
+            if (t[i] >= V) return 32;
+            s->tok[i] = t[i];
+        }
+        s->magic = MAGIC; s->pos = 0; s->step = 0; s->done = 0;
+        s->nprompt = (u32)n; s->ntok = (u32)n;
+        UNROLL for (int i = 0; i < 4; i++) s->user[i] = b->key[i];
+        return 0;
+    }
+    if (what == CLOSE) {
+        if (len != 8 || s->magic != MAGIC || !b->writable) return 33;
+        b->lamports += a->lamports;
+        a->lamports = 0;
+        s->magic = 0;
+        return 0;
+    }
+    return 2;
 }
 #else
 u64 srok_run(const void *m, void *s, u32 n, u32 expect) { return run(m, s, n, expect); }
