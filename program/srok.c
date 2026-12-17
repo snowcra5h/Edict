@@ -126,3 +126,46 @@ INL void kernel(const u64 *W, const i64 *x, int n, u64 off, i64 *out, int add)
     LANES(a0, 0) LANES(a1, 1) LANES(a2, 2) LANES(a3, 3)
 #endif
 }
+
+/* y = W x, for 16-output groups [g0, g1) and nin inputs */
+INL void matvec(const u64 *W, const i64 *x, int nin, i64 *y, int ng)
+{
+    for (int c = 0; c < nin; c += 64) {
+        u64 s = 0;
+        for (int j = 0; j < 64; j += 8)
+            UNROLL for (int i = 0; i < 8; i++) s += (u64)x[c + j + i];
+        s = s * 8 * ONES;
+        const u64 *w = W + c;
+        i64 *o = y;
+        for (int g = 0; g < ng; g++) {
+            if (c == 0) kernel(w, x + c, 64, s, o, 0);
+            else        kernel(w, x + c, 64, s, o, 1);
+            w += nin; o += 16;
+        }
+    }
+}
+
+INL i64 scale(i64 v, i64 m) { return (v * m + 32768) >> 16; }
+INL i64 clamp(i64 v, i64 lo, i64 hi)
+{
+    if (v > hi) v = hi;
+    if (v < lo) v = lo;
+    return v;
+}
+
+/* bring x to a fixed size: out = x / rms(x), 32 is one, cut at +-63 */
+INL void norm(const i64 *x, i64 *out)
+{
+    u64 s = 1;
+    for (int i = 0; i < D; i += 8)
+        UNROLL for (int j = 0; j < 8; j++) s += (u64)(x[i + j] * x[i + j]);
+    s /= D;
+    u64 r = 1;
+    while (r * r < s) r <<= 1;
+    UNROLL for (int i = 0; i < 5; i++) r = (r + s / r) >> 1;
+    if (r == 0) r = 1;
+    i64 m = (i64)((32ULL << 16) / r);
+    for (int i = 0; i < D; i += 4)
+        UNROLL for (int j = 0; j < 4; j++)
+            out[i + j] = clamp(scale(x[i + j], m), -63, 63);
+}
