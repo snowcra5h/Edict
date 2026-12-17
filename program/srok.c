@@ -48,7 +48,9 @@ typedef struct {
 
 typedef struct {
     u32 magic, d, l, v;
-    u64 pad[7];
+    u64 sealed;                 /* 1: the weights are final           */
+    u64 owner[4];               /* who may write until it is sealed   */
+    u64 pad[2];
     u64 exp[256];               /* exp(-i/32), 12 bits                */
     u64 pos[T * D / 16];        /* position vectors, row by row       */
     u64 emb[V * D / 16];        /* word vectors, also the output      */
@@ -56,8 +58,9 @@ typedef struct {
 } model_t;
 
 typedef struct {
-    u32 magic, pos, step, nprompt, ntok, pad;
-    u16 tok[T + 8];
+    u32 magic, pos, step, nprompt, ntok, done;
+    u64 user[4];                /* who opened it                      */
+    u16 tok[T + 8];             /* the text so far                    */
     i64 x[D];                   /* the running state of the word      */
     i64 a[D];                   /* scratch                            */
     i64 b[F];                   /* scratch                            */
@@ -316,11 +319,11 @@ INL void head(const model_t *m, session_t *s, u32 part)
 INL u64 run(const model_t *m, session_t *s, u32 n, u32 expect)
 {
     if (m->magic != MAGIC || s->magic != MAGIC) return 2;
-    if (m->d != D || m->l != L || m->v != V) return 3;
+    if (m->d != D || m->l != L || m->v != V || m->sealed != 1) return 3;
     if (s->step != expect) return 4;
-    for (; n; n--) {
+    if (s->done) return 5;
+    for (; n && !s->done; n--) {
         u32 step = s->step, next = step + 1;
-        if (s->pos >= T) return 5;
         if (step == 0) embed(m, s);
         else if (step < BODY) {
             u32 l = (step - 1) / 3, k = (step - 1) % 3;
@@ -335,6 +338,7 @@ INL u64 run(const model_t *m, session_t *s, u32 n, u32 expect)
                 s->pos++;
                 s->tok[s->pos] = (u16)s->besti;
                 s->ntok = s->pos + 1;
+                if (s->besti == 0 || s->pos == T - 1) s->done = 1;
             }
         }
         s->step = next;
