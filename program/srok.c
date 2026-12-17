@@ -276,3 +276,34 @@ INL void attention(const model_t *m, session_t *s, u32 l)
     for (int i = 0; i < D; i += 4)
         UNROLL for (int j = 0; j < 4; j++) s->x[i + j] += scale(y[i + j], w->mo);
 }
+
+INL void feed_up(const model_t *m, session_t *s, u32 l)
+{
+    const layer_t *w = &m->layer[l];
+    norm(s->x, s->a);
+    matvec(w->up, s->a, D, s->b, F / 16);
+    for (int i = 0; i < F; i += 4)
+        UNROLL for (int j = 0; j < 4; j++)
+            s->b[i + j] = clamp(scale(s->b[i + j], w->mu), 0, 63);
+}
+
+INL void feed_down(const model_t *m, session_t *s, u32 l)
+{
+    const layer_t *w = &m->layer[l];
+    matvec(w->down, s->b, F, s->a, D / 16);
+    for (int i = 0; i < D; i += 4)
+        UNROLL for (int j = 0; j < 4; j++) s->x[i + j] += scale(s->a[i + j], w->md);
+}
+
+/* the next word is the one with the highest score; 1/8 of the words a step */
+#define HEADS 8
+INL void head(const model_t *m, session_t *s, u32 part)
+{
+    if (part == 0) { norm(s->x, s->a); s->best = -(1LL << 40); s->besti = 0; }
+    const int n = V / HEADS;
+    matvec(m->emb + part * n * (D / 16), s->a, D, s->b, n / 16);
+    i64 best = s->best, bi = s->besti;
+    for (int i = 0; i < n; i++)
+        if (s->b[i] > best) { best = s->b[i]; bi = part * n + i; }
+    s->best = best; s->besti = bi;
+}
