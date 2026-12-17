@@ -1,0 +1,9 @@
+target/
+build/
+*.so
+*.o
+.env
+credentials.env
+*-keypair.json
+brief.md
+research/
