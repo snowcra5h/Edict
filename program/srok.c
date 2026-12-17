@@ -163,6 +163,8 @@ INL void norm(const i64 *x, i64 *out)
     u64 r = 1;
     while (r * r < s) r <<= 1;
     UNROLL for (int i = 0; i < 5; i++) r = (r + s / r) >> 1;
+    while (r * r > s) r--;              /* now r is exactly the root, */
+    while ((r + 1) * (r + 1) <= s) r++; /* rounded down               */
     if (r == 0) r = 1;
     i64 m = (i64)((32ULL << 16) / r);
     for (int i = 0; i < D; i += 4)
