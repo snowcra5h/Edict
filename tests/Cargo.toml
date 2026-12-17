@@ -1,0 +1,14 @@
+# check: tries to break the program. cost: measures what a model costs.
+[package]
+name = "srok-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+srok = { path = "../client" }
+libloading.workspace = true
+solana-account.workspace = true
+solana-address.workspace = true

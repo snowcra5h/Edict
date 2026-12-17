@@ -1,0 +1,22 @@
+# ask: put a prompt to SROK on a local copy of Solana.
+[package]
+name = "srok"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+default-run = "ask"
+
+[[bin]]
+name = "ask"
+path = "src/main.rs"
+
+[dependencies]
+litesvm.workspace = true
+solana-account.workspace = true
+solana-address.workspace = true
+solana-compute-budget-interface.workspace = true
+solana-instruction.workspace = true
+solana-message.workspace = true
+solana-transaction.workspace = true
