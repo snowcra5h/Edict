@@ -307,3 +307,73 @@ INL void head(const model_t *m, session_t *s, u32 part)
         if (s->b[i] > best) { best = s->b[i]; bi = part * n + i; }
     s->best = best; s->besti = bi;
 }
+
+/* steps of one word: embed, then 3 per layer, then HEADS, if a word is due */
+#define BODY (1 + 3 * L)
+
+INL u64 run(const model_t *m, session_t *s, u32 n, u32 expect)
+{
+    if (m->magic != MAGIC || s->magic != MAGIC) return 2;
+    if (m->d != D || m->l != L || m->v != V) return 3;
+    if (s->step != expect) return 4;
+    for (; n; n--) {
+        u32 step = s->step, next = step + 1;
+        if (s->pos >= T) return 5;
+        if (step == 0) embed(m, s);
+        else if (step < BODY) {
+            u32 l = (step - 1) / 3, k = (step - 1) % 3;
+            if (k == 0) attention(m, s, l);
+            else if (k == 1) feed_up(m, s, l);
+            else feed_down(m, s, l);
+            if (step == BODY - 1 && s->pos + 1 < s->nprompt) { next = 0; s->pos++; }
+        } else {
+            head(m, s, step - BODY);
+            if (step == BODY + HEADS - 1) {
+                next = 0;
+                s->pos++;
+                s->tok[s->pos] = (u16)s->besti;
+                s->ntok = s->pos + 1;
+            }
+        }
+        s->step = next;
+    }
+    return 0;
+}
+
+#ifdef __bpf__
+/* one account as the Solana runtime lays it out in memory */
+typedef struct {
+    u8  dup, signer, writable, exec;
+    u32 pad;
+    u64 key[4], owner[4], lamports, len;
+    u8  data[];
+} acct_t;
+
+INL const u8 *after(const acct_t *a)
+{
+    return (const u8 *)(((u64)a->data + a->len + 10240 + 7) & ~7ULL) + 8;
+}
+INL int same(const u64 *a, const u64 *b)
+{
+    return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3];
+}
+
+__attribute__((section(".text"))) u64 entrypoint(const u8 *in)
+{
+    if (*(const u64 *)in != 2) return 1;
+    const acct_t *m = (const acct_t *)(in + 8);
+    if (m->len != sizeof(model_t)) return 10;
+    const acct_t *s = (const acct_t *)after(m);
+    if (s->dup != 0xff || s->len != sizeof(session_t) || !s->writable) return 11;
+    const u8 *p = after(s);
+    if (*(const u64 *)p != 8) return 12;
+    const u32 *arg = (const u32 *)(p + 8);
+    const u64 *id = (const u64 *)(p + 16);
+    if (!same(m->owner, id) || !same(s->owner, id)) return 13;
+    return run((const model_t *)m->data, (session_t *)s->data, arg[0], arg[1]);
+}
+#else
+u64 srok_run(const void *m, void *s, u32 n, u32 expect) { return run(m, s, n, expect); }
+u64 srok_model_size(void) { return sizeof(model_t); }
+u64 srok_session_size(void) { return sizeof(session_t); }
+#endif
