@@ -3,24 +3,10 @@
 //!
 //! The weights are random. This tells what a model costs, not what it writes.
 
-use libloading::{Library, Symbol};
-use litesvm::LiteSVM;
-use solana_account::Account;
-use solana_address::Address;
-use solana_compute_budget_interface::ComputeBudgetInstruction;
-use solana_instruction::{AccountMeta, Instruction};
-use solana_keypair::Keypair;
-use solana_message::Message;
-use solana_signer::Signer;
-use solana_transaction::Transaction;
+use bench::{session, word, Chain, Plain, LIMIT, MAGIC, T};
 
-const T: usize = 128;
-const LIMIT: u64 = 1_400_000;
 const PROMPT: usize = 10;
 const ANSWER: usize = 40;
-
-type Run = unsafe extern "C" fn(*const u8, *mut u8, u32, u32) -> u64;
-type Size = unsafe extern "C" fn() -> u64;
 
 struct Rng(u64);
 impl Rng {
@@ -43,7 +29,7 @@ fn model(size: usize, d: usize, l: usize, v: usize) -> Vec<u8> {
     for c in m.chunks_mut(8) {
         c.copy_from_slice(&r.next().to_le_bytes());
     }
-    for (i, x) in [0x4B4F_5253u32, d as u32, l as u32, v as u32].iter().enumerate() {
+    for (i, x) in [MAGIC, d as u32, l as u32, v as u32].iter().enumerate() {
         m[i * 4..i * 4 + 4].copy_from_slice(&x.to_le_bytes());
     }
     let mut at = 16 + 56;
@@ -65,88 +51,25 @@ fn model(size: usize, d: usize, l: usize, v: usize) -> Vec<u8> {
     m
 }
 
-struct Chain {
-    svm: LiteSVM,
-    payer: Keypair,
-    program: Address,
-    model: Address,
-    session: Address,
-}
-
-impl Chain {
-    fn send(&mut self, n: u32, expect: u32) -> Result<u64, String> {
-        let mut data = n.to_le_bytes().to_vec();
-        data.extend(expect.to_le_bytes());
-        let ix = [
-            ComputeBudgetInstruction::set_compute_unit_limit(LIMIT as u32),
-            Instruction {
-                program_id: self.program,
-                accounts: vec![
-                    AccountMeta::new_readonly(self.model, false),
-                    AccountMeta::new(self.session, false),
-                ],
-                data,
-            },
-        ];
-        let mut msg = Message::new(&ix, Some(&self.payer.pubkey()));
-        msg.recent_blockhash = self.svm.latest_blockhash();
-        let tx = Transaction::new_unsigned(msg);
-        match self.svm.send_transaction(tx) {
-            Ok(m) => Ok(m.compute_units_consumed),
-            Err(e) => Err(format!("{:?} after {} units", e.err, e.meta.compute_units_consumed)),
-        }
-    }
-    fn data(&self) -> Vec<u8> {
-        self.svm.get_account(&self.session).unwrap().data
-    }
-    fn put(&mut self, at: Address, data: Vec<u8>) {
-        let a = Account { lamports: 100_000_000_000, data, owner: self.program, executable: false, rent_epoch: u64::MAX };
-        self.svm.set_account(at, a).unwrap();
-    }
-}
-
-fn session(size: usize, v: usize) -> Vec<u8> {
-    let mut s = vec![0u8; size];
-    let mut r = Rng(2);
-    s[0..4].copy_from_slice(&0x4B4F_5253u32.to_le_bytes());
-    s[12..16].copy_from_slice(&(PROMPT as u32).to_le_bytes());
-    for i in 0..PROMPT {
-        let t = (r.next() % v as u64) as u16;
-        s[24 + 2 * i..26 + 2 * i].copy_from_slice(&t.to_le_bytes());
-    }
-    s
-}
-
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (d, l, v): (usize, usize, usize) = (a[3].parse().unwrap(), a[4].parse().unwrap(), a[5].parse().unwrap());
-    let lib = unsafe { Library::new(std::fs::canonicalize(&a[2]).unwrap()).unwrap() };
-    let naive: Symbol<Run> = unsafe { lib.get(b"srok_run").unwrap() };
-    let msize = unsafe { lib.get::<Size>(b"srok_model_size").unwrap()() } as usize;
-    let ssize = unsafe { lib.get::<Size>(b"srok_session_size").unwrap()() } as usize;
+    let mut plain = Plain::new(&a[2]);
+    let (msize, ssize) = plain.sizes();
     let params = v * d + T * d + l * 12 * d * d;
 
     let so = std::fs::read(&a[1]).unwrap();
-    let mut c = Chain {
-        svm: LiteSVM::new().with_sigverify(false).with_transaction_history(0),
-        payer: Keypair::new(),
-        program: Address::new_unique(),
-        model: Address::new_unique(),
-        session: Address::new_unique(),
-    };
-    c.svm.add_program(c.program, &so).expect("the runtime refused the program");
-    c.svm.airdrop(&c.payer.pubkey(), 1_000_000_000_000).unwrap();
+    let mut r = Rng(2);
+    let prompt: Vec<u16> = (0..PROMPT).map(|_| (r.next() % v as u64) as u16).collect();
     let m = model(msize, d, l, v);
-    c.put(c.model, m.clone());
-    c.put(c.session, session(ssize, v));
+    let mut c = Chain::new(&so, m.clone());
+    c.put(c.session, session(ssize, &prompt));
 
     println!("width {d} layers {l} vocabulary {v}: {params} parameters");
     println!("  accounts: model {msize} bytes, session {ssize} bytes, program {} bytes", so.len());
 
     // 1. every step in its own transaction, compared with the plain version
-    let m64: Vec<u64> = m.chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
-    let s0 = session(ssize, v);
-    let mut s64: Vec<u64> = s0.chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
+    plain.start(&m, &session(ssize, &prompt));
     let (body, heads) = (1 + 3 * l, 8);
     let mut cost: Vec<(u32, u64)> = vec![];
     let mut per_pos = vec![0u64; T];
@@ -154,13 +77,11 @@ fn main() {
         let steps = if pos + 1 < PROMPT { body } else { body + heads };
         for k in 0..steps {
             let cu = c.send(1, k as u32).unwrap_or_else(|e| panic!("pos {pos} step {k}: {e}"));
-            let r = unsafe { naive(m64.as_ptr() as *const u8, s64.as_mut_ptr() as *mut u8, 1, k as u32) };
-            assert_eq!(r, 0);
+            plain.step(k as u32);
             cost.push((k as u32, cu));
             per_pos[pos] += cu;
         }
-        let plain = unsafe { std::slice::from_raw_parts(s64.as_ptr() as *const u8, ssize) };
-        assert!(c.data() == plain, "pos {pos}: chain and plain version differ");
+        assert!(c.data() == plain.data(), "pos {pos}: chain and plain version differ");
     }
     println!("  bit for bit equal to the plain version over {T} positions, {} transactions", cost.len());
     let at = |p: usize| per_pos[p] as f64 / 1e6;
@@ -175,11 +96,11 @@ fn main() {
         sum(&|k| k > 0 && k < body && (k - 1) % 3 == 0), sum(&|k| k > 0 && k < body && (k - 1) % 3 == 1),
         sum(&|k| k > 0 && k < body && (k - 1) % 3 == 2), sum(&|k| k >= body));
     let dump = c.data();
-    let toks: Vec<u16> = (PROMPT..PROMPT + 12).map(|i| u16::from_le_bytes([dump[24 + 2 * i], dump[25 + 2 * i]])).collect();
+    let toks: Vec<u16> = (PROMPT..PROMPT + 12).map(|i| word(&dump, i)).collect();
     println!("  words written (numbers, weights are random): {toks:?}");
 
     // 2. a real answer, packed into as few transactions as fit
-    c.put(c.session, session(ssize, v));
+    c.put(c.session, session(ssize, &prompt));
     let total = (PROMPT - 1) * body + ANSWER * (body + heads);
     let (mut i, mut txs, mut cu) = (0, 0u64, 0u64);
     while i < total {
@@ -197,7 +118,7 @@ fn main() {
     println!("  = {:.2} transactions per token worked on", txs as f64 / (PROMPT - 1 + ANSWER) as f64);
 
     // 3. a wrong order is refused
-    c.put(c.session, session(ssize, v));
+    c.put(c.session, session(ssize, &prompt));
     c.send(2, 0).unwrap();
     assert!(c.send(1, 0).is_err() && c.send(1, 3).is_err() && c.send(1, 2).is_ok());
     println!("  a repeated or skipped step is refused");
