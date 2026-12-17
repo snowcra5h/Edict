@@ -47,12 +47,17 @@ class W4(nn.Module):
         return rnd(self.m.exp())
 
     def forward(self, x):
-        return rnd(F.linear(x, self.ints()) * (self.scale() / 65536))
+        return rnd(F.linear(x, self.ints().to(x.dtype)) * (self.scale() / 65536))
 
 
-def norm(x):
-    r = x.pow(2).mean(-1, keepdim=True).add(1).sqrt()
-    return rnd(32 * x / r).clamp(-63, 63)
+def norm(x, exact):
+    r = x.pow(2).mean(-1, keepdim=True).add(1 / x.shape[-1]).sqrt()
+    y = 32 * x / r
+    if exact:
+        # the program's square root and division round down
+        m = torch.floor((32 << 16) / torch.floor(r.detach()).clamp(min=1))
+        y = Keep.apply(y, x.detach() * (m / 65536))
+    return rnd(y).clamp(-63, 63)
 
 
 class Layer(nn.Module):
@@ -66,7 +71,7 @@ class Layer(nn.Module):
 
     def forward(self, x, exact):
         B, N, D = x.shape
-        h = norm(x)
+        h = norm(x, exact)
         cut = lambda y: y.view(B, N, D // HD, HD).transpose(1, 2)
         q = cut(self.q(h).clamp(-63, 63))
         k = cut(self.k(h).clamp(-8, 7))
@@ -88,7 +93,7 @@ class Layer(nn.Module):
                     q * (ms / (65536 * 32)), k, v * 4095, is_causal=True, scale=1.0).float()
         z = rnd(av / 512).clamp(-63, 63)
         x = x + self.o(z.transpose(1, 2).reshape(B, N, D))
-        h = self.up(norm(x)).clamp(0, 63)
+        h = self.up(norm(x, exact)).clamp(0, 63)
         return x + self.down(h)
 
 
@@ -104,9 +109,11 @@ class SROK(nn.Module):
         self.g = nn.Parameter(torch.tensor(math.log(1 / (96 * math.sqrt(d)))))
 
     def forward(self, t, exact=True):
-        """exact: attention with the program's table and rounding; slower"""
+        """exact: all of the program's tables and rounding; slower.
+        With double() weights the result is the program's, word for word."""
         e = self.emb.ints()
         x = (F.embedding(t, e) + self.pos.ints()[:t.shape[1]]) * 256
+        x = x.to(self.g.dtype)
         for layer in self.layers:
             x = layer(x, exact)
-        return F.linear(norm(x), e) * self.g.exp()
+        return F.linear(norm(x, exact), e.to(x.dtype)) * self.g.exp()
