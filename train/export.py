@@ -1,7 +1,11 @@
-"""Write a trained model as the bytes the Solana program reads (model_t).
+"""Write a trained model as the two files the program and the client read.
 
-usage: export.py runs/name.pt build/name.bin
+usage: export.py runs/name.pt model/name      (writes name.bin and name.pieces)
+
+name.bin is model_t from program/srok.c, with the seal and the owner left empty.
+name.pieces has one line per token: end, byte N, or join A B.
 """
+import json
 import struct
 import sys
 
@@ -33,6 +37,20 @@ def export(m):
     return out
 
 
+def pieces(v):
+    d = json.load(open(f"data/tok{v}.json", encoding="utf-8"))["model"]
+    ids, lines = d["vocab"], [None] * v
+    lines[0] = "end"
+    for t, i in ids.items():
+        if len(t) == 1:
+            lines[i] = f"byte {ord(t)}"
+    for a, b in d["merges"]:
+        lines[ids[a + b]] = f"join {ids[a]} {ids[b]}"
+        assert max(ids[a], ids[b]) < ids[a + b]
+    assert all(lines)
+    return "\n".join(lines) + "\n"
+
+
 def load(path):
     c = torch.load(path, map_location="cpu")
     m = SROK(c["d"], c["l"], c["v"])
@@ -43,5 +61,6 @@ def load(path):
 if __name__ == "__main__":
     m = load(sys.argv[1])
     data = export(m)
-    open(sys.argv[2], "wb").write(data)
-    print(f"{sys.argv[2]}: {len(data)} bytes; build with: {m.d} {m.l} {m.v}")
+    open(sys.argv[2] + ".bin", "wb").write(data)
+    open(sys.argv[2] + ".pieces", "w", encoding="ascii", newline="\n").write(pieces(m.v))
+    print(f"{sys.argv[2]}.bin: {len(data)} bytes, width {m.d}, layers {m.l}, vocabulary {m.v}")

@@ -14,7 +14,6 @@ import sys
 import numpy as np
 from tokenizers import Regex, Tokenizer, models, pre_tokenizers, trainers
 
-V = int(sys.argv[1])
 T = 128
 FIX = {"“": '"', "”": '"', "‘": "'", "’": "'", "—": " - ",
        "–": "-", "…": "...", " ": " ", "​": ""}
@@ -69,6 +68,7 @@ def encode(tok, path):
 
 
 if __name__ == "__main__":
+    V = int(sys.argv[1])
     tok = Tokenizer(models.BPE())
     tok.pre_tokenizer = pre_tokenizers.Split(Regex(r" ?[A-Za-z]+| ?[^A-Za-z]"), "isolated")
     sample = []
