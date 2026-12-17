@@ -1,13 +1,15 @@
+# Kept out of the repo: built files, training data and runs, private notes, anything with keys.
 target/
 build/
-*.so
+data/
+runs/
+.venv/
+__pycache__/
 *.o
+*.so
+*.pt
 .env
-credentials.env
+*.env
 *-keypair.json
 brief.md
 research/
-data/
-.venv/
-runs/
-__pycache__/
