@@ -36,6 +36,7 @@ if __name__ == "__main__":
         m = load(f"runs/{name}.pt")
         tok = Tokenizer.from_file(f"data/tok{m.v}.json")
         open(f"build/{name}.bin", "wb").write(export(m))
+        m64 = load(f"runs/{name}.pt").double()
         ids = [[0] + tok.encode(p).ids for p in prompts]
         cmd = (f"sh tools/build.sh {name} {m.d} {m.l} {m.v} >&2 && "
                f"{BIN} build/{name}.so build/{name}-naive.so build/{name}.bin {m.l} {n}")
@@ -47,7 +48,7 @@ if __name__ == "__main__":
         for p, i, line in zip(prompts, ids, r.stdout.strip().split("\n")):
             w, txs, cu = line.split("|")
             w = [int(x) for x in w.split()]
-            same += w == greedy(m, i, n)
+            same += w == greedy(m64, i, n)
             text = "".join(tok.id_to_token(x) for x in w if x)
             res.setdefault(p, []).append((name, text + (" [end]" if w[-1] == 0 else ""), len(w), int(txs), int(cu)))
         print(f"{name}: {same} of {len(prompts)} answers also the same in PyTorch")
