@@ -7,3 +7,7 @@ credentials.env
 *-keypair.json
 brief.md
 research/
+data/
+.venv/
+runs/
+__pycache__/
