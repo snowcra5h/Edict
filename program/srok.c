@@ -169,3 +169,110 @@ INL void norm(const i64 *x, i64 *out)
         UNROLL for (int j = 0; j < 4; j++)
             out[i + j] = clamp(scale(x[i + j], m), -63, 63);
 }
+
+/* ---- the steps ------------------------------------------------------ */
+
+INL void embed(const model_t *m, session_t *s)
+{
+    u32 t = s->tok[s->pos];
+    const u64 *e = m->emb + (t >> 4) * D;
+    const u64 *p = m->pos + s->pos * (D / 16);
+    u32 sh = (t & 15) * 4;
+    for (int i = 0; i < D; i += 16) {
+        u64 w = *p++;
+        UNROLL for (int j = 0; j < 16; j++) {
+            s->x[i + j] = ((i64)((e[i + j] >> sh) & 15) + (i64)(w & 15) - 16) * 256;
+            w >>= 4;
+        }
+    }
+}
+
+INL void attention(const model_t *m, session_t *s, u32 l)
+{
+    const layer_t *w = &m->layer[l];
+    u32 pos = s->pos, pg = pos >> 4, psh = (pos & 15) * 4;
+    i64 *y = s->b;
+
+    norm(s->x, s->a);
+
+    matvec(w->k, s->a, D, y, D / 16);
+    for (u32 h = 0; h < H; h++) {
+        u64 *kc = s->kc[l][h][pg];
+        for (int j = 0; j < HD; j += 4)
+            UNROLL for (int i = 0; i < 4; i++) {
+                u64 n = (u64)(clamp(scale(y[h * HD + j + i], w->mk), -8, 7) + 8);
+                kc[j + i] = (kc[j + i] & ~(15ULL << psh)) | (n << psh);
+            }
+    }
+    matvec(w->v, s->a, D, y, D / 16);
+    for (u32 h = 0; h < H; h++) {
+        u64 *vc = s->vc[l][h][pos];
+        for (int g = 0; g < HD / 16; g++) {
+            u64 p = 0;
+            UNROLL for (int i = 15; i >= 0; i--)
+                p = (p << 4) | (u64)(clamp(scale(y[h * HD + g * 16 + i], w->mv), -8, 7) + 8);
+            vc[g] = p;
+        }
+    }
+    matvec(w->q, s->a, D, y, D / 16);
+    for (int i = 0; i < D; i += 4)
+        UNROLL for (int j = 0; j < 4; j++)
+            s->a[i + j] = clamp(scale(y[i + j], w->mq), -63, 63);
+
+    /* y[0..T) scores, then shares that add up to at most 4095 */
+    i64 *out = s->b + T;
+    for (u32 h = 0; h < H; h++) {
+        const i64 *q = s->a + h * HD;
+        u64 off = 0;
+        UNROLL for (int j = 0; j < HD; j++) off += (u64)q[j];
+        off = off * 8 * ONES;
+        for (u32 g = 0; g <= pg; g++)
+            kernel(s->kc[l][h][g], q, HD, off, y + g * 16, 0);
+
+        i64 top = y[0];
+        for (u32 t = 1; t <= pos; t++) if (y[t] > top) top = y[t];
+        u64 sum = 0;
+        for (u32 t = 0; t <= pos; t++) {
+            u64 i = (u64)((top - y[t]) * w->ms) >> 16;
+            if (i > 255) i = 255;
+            u64 e = m->exp[i];
+            y[t] = (i64)e;
+            sum += e;
+        }
+        u64 r = (4095ULL << 20) / sum, as = 0;
+        for (u32 t = 0; t <= pos; t++) {
+            u64 a = ((u64)y[t] * r) >> 20;
+            y[t] = (i64)a;
+            as += a;
+        }
+        /* sum over positions; a lane holds at most 4095 * 8 = 32760 */
+        for (int g = 0; g < HD / 16; g++) {
+            i64 *o = out + h * HD + g * 16;
+#ifdef NAIVE
+            for (int i = 0; i < 16; i++) {
+                i64 z = 0;
+                for (u32 t = 0; t <= pos; t++)
+                    z += y[t] * ((i64)((s->vc[l][h][t][g] >> (4 * i)) & 15) - 8);
+                o[i] = z;
+            }
+#else
+            u64 a0 = -(as * 8 * ONES), a1 = a0, a2 = a0, a3 = a0;
+            const u64 *vc = &s->vc[l][h][0][g];
+            const i64 *a = y, *end = y + pos + 1;
+            do {
+                MACS(MAC(0, 0), vc, a)
+                vc += HD / 16; a++;
+            } while (a != end);
+            const int add = 0;
+            { i64 *out = o; LANES(a0, 0) LANES(a1, 1) LANES(a2, 2) LANES(a3, 3) }
+#endif
+        }
+    }
+    /* 4095 * 8 down to +-63 */
+    for (int i = 0; i < D; i += 4)
+        UNROLL for (int j = 0; j < 4; j++)
+            s->a[i + j] = clamp((out[i + j] + 256) >> 9, -63, 63);
+    matvec(w->o, s->a, D, y, D / 16);
+    for (int i = 0; i < D; i += 4)
+        UNROLL for (int j = 0; j < 4; j++) s->x[i + j] += scale(y[i + j], w->mo);
+}
