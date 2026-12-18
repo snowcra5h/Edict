@@ -1,23 +1,25 @@
 /*
- * srok.c - a small language model that runs inside a Solana program.
+ * srok.c - a decoder-only transformer as a Solana program.
  *
- * Whole numbers only. Weights are 4 bits. No system calls, no library.
- * The weights sit in one account, a conversation in another. One instruction
- * runs a given number of steps and leaves the rest of the work in the
- * conversation, so a word can be spread over several transactions.
+ * Integer arithmetic only: 4-bit weights, i64 state, fixed-point scales
+ * with 16 fractional bits. Freestanding: no syscalls, no libc, one
+ * function. The weights sit in one account, a conversation in another.
+ * RUN executes a given number of steps and the conversation account
+ * keeps the position, so a token can span several transactions.
  *
- * Instruction data starts with a u64 that says what to do:
+ * Instruction data starts with a u64 tag:
  *
- *   0 RUN    model, conversation (writable)        u32 steps, u32 next step
- *   1 WRITE  model (writable), owner (signs)       u64 offset, then the bytes
- *   2 SEAL   model (writable), owner (signs)       weights can never change again
- *   3 OPEN   conversation (writable), user (signs) u64 n, then n tokens (u16)
- *   4 CLOSE  conversation (writable), user (signs, writable)   deposit back
+ *   0 RUN    model, conversation (writable)          u32 steps, u32 next step
+ *   1 WRITE  model (writable), owner (signer)        u64 offset, then the bytes
+ *   2 SEAL   model (writable), owner (signer)        freezes the weights
+ *   3 OPEN   conversation (writable), user (signer)  u64 n, then n tokens (u16)
+ *   4 CLOSE  conversation (writable), user (signer, writable)  refunds the lamports
  *
- * Both accounts must belong to this program. The first WRITE to an empty
- * account makes the signer its owner. RUN only works on a sealed model, and
- * anyone may send it: the result does not depend on who pays.
- * Errors are small numbers, see the returns below.
+ * Both accounts must be owned by this program. The signer of the initial
+ * WRITE to an empty account becomes its owner. RUN requires a sealed model
+ * and is permissionless: the result does not depend on the fee payer.
+ * Errors are returned as small integers, see the returns below and
+ * docs/how-it-works.md.
  */
 typedef unsigned char      u8;
 typedef unsigned short     u16;
