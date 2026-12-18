@@ -1,6 +1,6 @@
 # Others
 
-SROK is not the first language model computed by a Solana program.
+Others computed a language model in a Solana program before SROK.
 
 ## solana-llm (npm), February 2026
 
