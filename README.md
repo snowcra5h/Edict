@@ -81,19 +81,67 @@ cargo run --release --bin ask -- --model model/srok-3m --words 60 \
 sh tests/run.sh
 ```
 
+## The model
+
+| | srok-1m | srok-3m |
+| --- | ---: | ---: |
+| Parameters | 1,130,496 | 3,072,000 |
+| Width | 128 | 192 |
+| Layers | 5 | 6 |
+| Heads, 32 wide each | 4 | 6 |
+| Vocabulary, byte-level BPE | 1,024 | 2,048 |
+| Context, tokens | 128 | 128 |
+| Weight file, bytes | 567,688 | 1,538,504 |
+| Held-out loss per token, nats | 1.390 | 1.265 |
+| Held-out loss per word, nats | 2.14 | 1.73 |
+
+Pre-norm blocks with an integer RMS norm, attention, and a
+feed-forward of four times the width behind a clipped ReLU. Learned
+position embeddings, one embedding table for input and output, no
+biases. The loss is measured on 2,048 held-out stories with the
+program's exact arithmetic. The two models tokenize differently, so
+only the per-word row compares them.
+
 ## How it works
 
-- **Trained for the chain.** The model learned with the same arithmetic the program uses: 4-bit weights and
-  whole-number sums. Nothing is converted or squeezed afterwards.
-- **One file of C.** [`program/srok.c`](program/srok.c) is the whole program. No library, no system calls.
-- **Four products per multiplication.** Sixteen weights sit in one 64-bit word. One multiplication adds four
-  weight-times-input products at once, and the lanes provably cannot overflow.
-- **Spread over transactions.** A word is a list of steps. One transaction does as many as fit, and the conversation
-  account remembers where it stopped.
-- **Checkable.** The same prompt gives the same answer every time. A second, plain version of the maths must match
-  the program in every byte, and the answers must match what PyTorch wrote in training.
+1. **Trained on the grid.** [`train/model.py`](train/model.py) runs the
+   forward pass with the program's own rounding: weights from -8 to 7,
+   one fixed-point scale per matrix with 16 fractional bits, the same
+   clamps. Gradients pass through each rounding with a straight-through
+   estimator. Nothing is quantized after training.
+2. **Four products per multiplication.**
+   [`program/srok.c`](program/srok.c) packs 16 weights into one
+   64-bit word. Masking leaves four weights in four 16-bit lanes, and
+   one multiplication by the input adds four products to four running
+   sums. One input against 16 weights costs 20 compute units. A lane
+   holds at most 63 * 8 * 64 = 32,256, below 32,768, so it cannot carry
+   into its neighbour.
+3. **Softmax from a table.** Scores go through 256 entries of
+   `floor(4095 * exp(-i / 32))`, then one division per head. No `exp`
+   at run time.
+4. **Keys and values are cached on chain.** The conversation account
+   keeps them for every token so far. Nothing is recomputed.
+5. **Work is cut into steps.** A token is `1 + 3 * layers` steps, plus
+   8 to score the vocabulary. A `RUN` names the step it expects to be
+   next, so a replayed or reordered transaction fails with error 4
+   and changes nothing.
+6. **Weights can be sealed.** After `SEAL` every `WRITE` fails with
+   error 21, and `RUN` refuses a model that is not sealed.
+7. **Deterministic.** Greedy decoding, ties to the lower token id. The
+   same weights and prompt give the same tokens on any machine.
 
-More: [docs/how-it-works.md](docs/how-it-works.md).
+Five instructions, selected by a leading u64:
+
+| | Accounts | Effect |
+| --- | --- | --- |
+| 0 `RUN` | model, conversation (writable) | Runs the given number of steps. Anyone may send it. |
+| 1 `WRITE` | model (writable), owner (signer) | Writes weights at an offset. The signer of the initial write becomes the owner. |
+| 2 `SEAL` | model (writable), owner (signer) | Freezes the weights. |
+| 3 `OPEN` | conversation (writable), user (signer) | Starts a conversation from 1 to 127 prompt tokens. |
+| 4 `CLOSE` | conversation (writable), user (signer, writable) | Closes the account and returns the deposit. |
+
+Account layouts, the fixed-point formulas and the error codes are in
+[docs/how-it-works.md](docs/how-it-works.md).
 
 ## Measured costs
 
