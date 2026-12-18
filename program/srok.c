@@ -46,6 +46,9 @@ typedef long long          i64;
 
 #define INL static inline __attribute__((always_inline))
 #define UNROLL _Pragma("clang loop unroll(full)")
+/* a branch that is seldom taken; without it the checks of OPEN change the
+   register allocation of the hot loops and a token costs about 1% more */
+#define RARE(x) __builtin_expect(!!(x), 0)
 
 #define MASK  0x000F000F000F000FULL
 #define ONES  0x0001000100010001ULL
@@ -408,69 +411,27 @@ __attribute__((section(".text"))) u64 entrypoint(u8 *in)
     acct_t *b = (acct_t *)after(a);
     if (b->dup != 0xff) return 1;
     const u8 *p = after(b);
-    acct_t *c = 0, *d = 0;
-    if (na > 2) {
-        c = (acct_t *)p;
+
+    if (RARE(na > 2)) {
+        /* OPEN: conversation, user, model, and a token account for a coin */
+        acct_t *c = (acct_t *)p, *d = 0;
         if (c->dup != 0xff) return 1;
         p = after(c);
-    }
-    if (na > 3) {
-        d = (acct_t *)p;
-        if (d->dup != 0xff) return 1;
-        p = after(d);
-    }
-    u64 len = *(const u64 *)p;
-    if (len < 8 || (len & 7)) return 12;
-    const u64 *arg = (const u64 *)(p + 8);
-    const u64 *id = (const u64 *)(p + 8 + len);
-    if (!same(a->owner, id)) return 13;
-    u64 what = arg[0];
-    if ((what == OPEN) != (na > 2)) return 1;
-
-    if (what == RUN) {
-        if (len != 16 || a->len != sizeof(model_t)) return 10;
-        if (!same(b->owner, id) || b->len != sizeof(session_t) || !b->writable) return 11;
-        session_t *s = (session_t *)b->data;
-        if (s->magic == MAGIC && !same(s->model, a->key)) return 6;
-        const u32 *n = (const u32 *)(arg + 1);
-        return run((const model_t *)a->data, s, n[0], n[1]);
-    }
-    if (!a->writable || !b->signer) return 14;
-
-    if (what == WRITE || what == SEAL) {
-        if (a->len != sizeof(model_t)) return 10;
-        model_t *m = (model_t *)a->data;
-        if (m->magic == 0) {
-            m->magic = MAGIC; m->d = D; m->l = L; m->v = V;
-            UNROLL for (int i = 0; i < 4; i++) m->owner[i] = b->key[i];
+        if (na > 3) {
+            d = (acct_t *)p;
+            if (d->dup != 0xff) return 1;
+            p = after(d);
         }
-        if (m->magic != MAGIC || !same(m->owner, b->key)) return 20;
-        if (m->sealed) return 21;
-        if (what == SEAL) {
-            if (len == 48) {
-                /* a coin: its mint, and the least balance, at least 1 */
-                if (!(arg[1] | arg[2] | arg[3] | arg[4]) || !arg[5]) return 23;
-                UNROLL for (int i = 0; i < 4; i++) m->coin[i] = arg[1 + i];
-                m->min = arg[5];
-            } else if (len != 8) return 12;
-            m->sealed = 1;
-            return 0;
-        }
-        if (len < 24) return 12;
-        u64 off = arg[1], n = (len - 16) / 8;
-        if ((off & 7) || off < HEADER || off > WEND || n > (WEND - off) / 8) return 22;
-        u64 *to = (u64 *)(a->data + off);
-        for (u64 i = 0; i < n; i++) to[i] = arg[2 + i];
-        return 0;
-    }
-
-    if (a->len != sizeof(session_t)) return 11;
-    session_t *s = (session_t *)a->data;
-    if (s->magic != 0 && (s->magic != MAGIC || !same(s->user, b->key))) return 30;
-
-    if (what == OPEN) {
-        if (len < 16) return 12;
-        if (!same(c->owner, id)) return 13;
+        u64 len = *(const u64 *)p;
+        if (len < 16 || (len & 7)) return 12;
+        const u64 *arg = (const u64 *)(p + 8);
+        const u64 *id = (const u64 *)(p + 8 + len);
+        if (arg[0] != OPEN) return 1;
+        if (!same(a->owner, id) || !same(c->owner, id)) return 13;
+        if (!a->writable || !b->signer) return 14;
+        if (a->len != sizeof(session_t)) return 11;
+        session_t *s = (session_t *)a->data;
+        if (s->magic != 0 && (s->magic != MAGIC || !same(s->user, b->key))) return 30;
         if (c->len != sizeof(model_t)) return 10;
         const model_t *m = (const model_t *)c->data;
         if (m->magic != MAGIC) return 2;
@@ -500,7 +461,55 @@ __attribute__((section(".text"))) u64 entrypoint(u8 *in)
         UNROLL for (int i = 0; i < 4; i++) s->model[i] = c->key[i];
         return 0;
     }
+
+    u64 len = *(const u64 *)p;
+    if (len < 8 || (len & 7)) return 12;
+    const u64 *arg = (const u64 *)(p + 8);
+    const u64 *id = (const u64 *)(p + 8 + len);
+    if (!same(a->owner, id)) return 13;
+    u64 what = arg[0];
+
+    if (what == RUN) {
+        if (len != 16 || a->len != sizeof(model_t)) return 10;
+        if (!same(b->owner, id) || b->len != sizeof(session_t) || !b->writable) return 11;
+        session_t *s = (session_t *)b->data;
+        if (RARE(s->magic == MAGIC && !same(s->model, a->key))) return 6;
+        const u32 *n = (const u32 *)(arg + 1);
+        return run((const model_t *)a->data, s, n[0], n[1]);
+    }
+    if (what == OPEN) return 1;
+    if (!a->writable || !b->signer) return 14;
+
+    if (what == WRITE || what == SEAL) {
+        if (a->len != sizeof(model_t)) return 10;
+        model_t *m = (model_t *)a->data;
+        if (m->magic == 0) {
+            m->magic = MAGIC; m->d = D; m->l = L; m->v = V;
+            UNROLL for (int i = 0; i < 4; i++) m->owner[i] = b->key[i];
+        }
+        if (m->magic != MAGIC || !same(m->owner, b->key)) return 20;
+        if (m->sealed) return 21;
+        if (what == SEAL) {
+            if (len == 48) {
+                /* a coin: its mint, and the least balance, at least 1 */
+                if (!(arg[1] | arg[2] | arg[3] | arg[4]) || !arg[5]) return 23;
+                UNROLL for (int i = 0; i < 4; i++) m->coin[i] = arg[1 + i];
+                m->min = arg[5];
+            } else if (len != 8) return 12;
+            m->sealed = 1;
+            return 0;
+        }
+        if (len < 24) return 12;
+        u64 off = arg[1], n = (len - 16) / 8;
+        if ((off & 7) || off < HEADER || off > WEND || n > (WEND - off) / 8) return 22;
+        u64 *to = (u64 *)(a->data + off);
+        for (u64 i = 0; i < n; i++) to[i] = arg[2 + i];
+        return 0;
+    }
     if (what == CLOSE) {
+        if (a->len != sizeof(session_t)) return 11;
+        session_t *s = (session_t *)a->data;
+        if (s->magic != 0 && (s->magic != MAGIC || !same(s->user, b->key))) return 30;
         if (len != 8 || s->magic != MAGIC || !b->writable) return 33;
         b->lamports += a->lamports;
         a->lamports = 0;
