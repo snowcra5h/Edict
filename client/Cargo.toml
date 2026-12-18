@@ -1,4 +1,4 @@
-# ask: put a prompt to SROK on a local copy of Solana.
+# ask: put a prompt to SROK on a local copy of Solana. deploy: seal a model to a coin.
 [package]
 name = "srok"
 version.workspace = true
@@ -11,6 +11,10 @@ default-run = "ask"
 [[bin]]
 name = "ask"
 path = "src/main.rs"
+
+[[bin]]
+name = "deploy"
+path = "src/deploy.rs"
 
 [dependencies]
 litesvm.workspace = true
