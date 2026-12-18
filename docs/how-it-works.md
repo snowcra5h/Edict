@@ -1,123 +1,179 @@
 # How it works
 
-## The model
+## Architecture
 
-SROK is a small transformer that reads tokens and picks the next one.
+Decoder-only transformer, pre-norm, greedy decoding.
 
 | | srok-1m | srok-3m |
 | --- | ---: | ---: |
 | Parameters | 1,130,496 | 3,072,000 |
-| Width | 128 | 192 |
-| Layers | 5 | 6 |
-| Heads per layer (32 wide each) | 4 | 6 |
-| Word pieces | 1,024 | 2,048 |
-| Tokens it can hold | 128 | 128 |
+| Width `D` | 128 | 192 |
+| Layers `L` | 5 | 6 |
+| Heads, 32 wide each | 4 | 6 |
+| Vocabulary `V` | 1,024 | 2,048 |
+| Context `T`, tokens | 128 | 128 |
 
-Each layer has attention (query, key, value, output) and a feed-forward part four times the width.
-The word vectors are also used to score the next word. There are no biases.
+A layer is attention (query, key, value and output matrices) and a
+feed-forward of width `4 * D`. Position embeddings are learned. The
+token embedding is also the output projection. No biases. The
+parameter count is `V * D + T * D + L * 12 * D * D`. The seven scales
+per layer are not counted.
 
-## Whole numbers only
+## Integer arithmetic
 
-A Solana program has no floating point worth using, and every instruction costs. So the model was trained to work with
-the arithmetic below, and the program does exactly that arithmetic. Nothing is converted after training.
+sBPF has no floating-point instructions and every instruction costs
+one compute unit. The model is trained on the arithmetic below and the
+program computes exactly that. Nothing is converted after training.
 
-- **Weights** are 4 bits, from -8 to 7. Each matrix has one scale `m` with 16 bits after the point:
-  `out = (sum * m + 32768) >> 16`.
-- **The state** of a token is `x`, one 64-bit number per dimension. It starts as `(word + position) * 256`.
-- **Norm.** `s = (1 + sum of x*x) / width`, `r` is the square root of `s` rounded down, and
-  `out = (x * (2097152 / r) + 32768) >> 16`, cut to -63..63. So 32 stands for "one".
-- **Attention.** Queries are cut to -63..63, keys and values to -8..7. Keys and values are kept in the conversation
-  account, so earlier tokens are never worked out twice. A score is query times key. Scores become shares through a
-  table: `i = ((best - score) * ms) >> 16`, at most 255, and `e = table[i]`, where the table holds
-  `4095 * exp(-i / 32)` rounded down. The shares are `(e * ((4095 << 20) / sum of e)) >> 20`, so they add up to at
-  most 4095. The result is `(sum of share * value + 256) >> 9`, cut to -63..63, then through the output matrix and
-  added to `x`.
-- **Feed-forward.** Norm, the up matrix, cut to 0..63, the down matrix, added to `x`.
-- **Next word.** Norm, then one score per word piece. The highest score wins, the lower number on a tie.
+- **Weights.** 4 bits, -8 to 7. Each matrix has one scale `m` with 16
+  fractional bits: `out = (sum * m + 32768) >> 16`.
+- **State.** `x`, one i64 per dimension, initialised to
+  `(token + position) * 256` from the two 4-bit embeddings.
+- **Norm.** `s = (1 + sum(x * x)) / D`, `r = max(isqrt(s), 1)`,
+  `out = clamp((x * ((32 << 16) / r) + 32768) >> 16, -63, 63)`.
+  32 represents 1.0.
+- **Attention.** Queries are clamped to -63..63, keys and values to
+  -8..7. Keys and values are written to the conversation account, so
+  earlier tokens are not recomputed. A score is the dot product of
+  query and key. Softmax is a table lookup:
+  `i = min(((top - score) * ms) >> 16, 255)` and `e = table[i]`, with
+  `table[i] = floor(4095 * exp(-i / 32))`. The attention weights are
+  `a = (e * ((4095 << 20) / sum(e))) >> 20`, so they sum to at most
+  4095. The head output is
+  `clamp((sum(a * value) + 256) >> 9, -63, 63)`. It goes through the
+  output matrix and is added to `x`.
+- **Feed-forward.** Norm, the up matrix, clamp to 0..63, the down
+  matrix, added to `x`.
+- **Output.** Norm, then one dot product per vocabulary entry against
+  the embedding table. The highest score wins, the lower token id on a
+  tie.
 
-There is no randomness. The same weights and the same prompt give the same answer, on any machine.
+No randomness. The same weights and prompt give the same tokens on any
+machine.
 
-## Four products in one multiplication
+## Four products per multiplication
 
-A matrix is stored so that one 64-bit word holds 16 weights: from one input to 16 outputs, 4 bits each, lowest bits
-first, each stored as `w + 8`.
+A matrix is stored by output group. For group `g` and input `j`, one
+u64 holds the 16 weights from input `j` to outputs `16g` to `16g + 15`,
+4 bits each, lowest bits first, each stored as `w + 8`.
 
-The program masks out every fourth weight. That leaves four weights in four lanes of 16 bits. One multiplication by
-the input adds all four products to four running sums at once. Shift by 4 bits, and the next four are done.
-One input times 16 weights costs 20 compute units.
+The kernel masks the word with `0x000F000F000F000F`. That leaves four
+weights in four 16-bit lanes. One 64-bit multiplication by the input
+adds four products to four running sums. A right shift by 4 bits
+exposes the next four. One input against 16 weights is 20 sBPF
+instructions, so 20 compute units. The inner loop is inline assembly,
+because clang reloads the mask constant on every use otherwise.
 
-A lane must not spill into the next one. It cannot: an input is at most 63, a weight at most 8 in size, and inputs
-are taken 64 at a time, so a lane holds at most 63 * 8 * 64 = 32,256, below 32,768. In attention the shares add up
-to at most 4095, so a lane holds at most 4095 * 8 = 32,760. The `+ 8` is taken out again with one subtraction.
+A lane must not carry into its neighbour. An input is at most 63 in
+magnitude, a weight at most 8, and inputs are taken 64 at a time, so a
+lane holds at most 63 * 8 * 64 = 32,256, below 32,768. In attention
+the weights sum to at most 4095, so a lane holds at most
+4095 * 8 = 32,760. The `+ 8` bias is removed by subtracting
+`8 * sum(x)` from every lane once.
 
-The tests run a second build of the same file in which every sum is a plain loop. Both must agree in every byte.
+The tests build the same file a second time with `-DNAIVE`, where
+every sum is a plain loop. Both builds must agree in every byte.
 
 ## Steps
 
-A token needs `1 + 3 * layers` steps: one to look up its vectors, then attention, feed-forward up and feed-forward
-down for each layer. When a new word is due, 8 more steps score the word pieces, an eighth of them each.
+A token takes `1 + 3 * L` steps: one embedding lookup, then attention,
+feed-forward up and feed-forward down per layer. When a new token is
+due, 8 more steps score one eighth of the vocabulary each. Prompt
+tokens before the last one skip those 8 steps.
 
-One instruction runs as many steps as the sender asks for. The conversation remembers which step is next, and the
-sender must name it. That makes a repeated or reordered transaction fail instead of doing harm.
-A Solana transaction may use 1.4 million compute units. The client simulates to find how many steps fit.
+`RUN` executes the number of steps given in its data. The conversation
+account stores the next step and the sender must name it. A mismatch
+fails with error 4, so a replayed or reordered transaction changes
+nothing. A transaction is limited to 1.4 million compute units. The
+client simulates to find how many steps fit.
 
 ## Accounts
 
-**Model** (one per model, read by everyone):
+Both accounts are owned by the program. All integers are
+little-endian.
+
+**Model.** One per model, 567,688 bytes for `srok-1m` and 1,538,504
+for `srok-3m`.
 
 | Bytes | Content |
 | --- | --- |
-| 0-15 | `SROK`, width, layers, word pieces (four u32) |
+| 0-15 | magic `SROK`, `D`, `L`, `V` (four u32) |
 | 16-23 | sealed: 1 once the weights are final |
-| 24-55 | owner: who may write until it is sealed |
+| 24-55 | owner: the key that may write until the seal |
 | 56-71 | unused |
-| then | the share table (256 u64), the position vectors, the word vectors, the layers |
+| 72- | softmax table (256 u64), position embeddings, token embeddings, layers |
 
-A layer is eight 64-bit scales (query, key, value, output, up, down, score, unused) and then the six matrices.
-`model/*.bin` is this account with the seal and the owner left empty.
+A layer is eight i64 scales (query, key, value, output, up, down,
+score, unused) followed by the six matrices in that order.
+`model/*.bin` is this account with seal and owner zeroed.
 
-**Conversation** (one per user and question):
+**Conversation.** One per user and prompt, 88,408 bytes for `srok-1m`
+and 157,016 for `srok-3m`.
 
 | Bytes | Content |
 | --- | --- |
-| 0-23 | `SROK`, position, next step, prompt length, tokens so far, finished (six u32) |
-| 24-55 | user: who opened it |
-| 56-327 | the tokens (u16) |
-| then | the state, scratch space, and the keys and values of every token so far |
+| 0-23 | magic `SROK`, position, next step, prompt length, token count, done (six u32) |
+| 24-55 | user: the key that opened it |
+| 56-327 | tokens (u16) |
+| 328- | state, scratch, running best score, key cache, value cache |
 
-Every number is little-endian.
+The caches hold 4 bits per layer, position and dimension, `L * D * T`
+bytes in total.
 
 ## Instructions
 
-The data starts with a u64 that says what to do. Both accounts must belong to the program.
+The data starts with a u64 tag and is padded to a multiple of 8 bytes.
 
 | | Accounts | Data | Effect |
 | --- | --- | --- | --- |
-| 0 RUN | model, conversation (writable) | u32 steps, u32 next step | Does the steps. Anyone may send it. |
-| 1 WRITE | model (writable), owner (signs) | u64 offset, bytes | Writes weights. The first writer becomes the owner. |
-| 2 SEAL | model (writable), owner (signs) | | The weights can never change again. |
-| 3 OPEN | conversation (writable), user (signs) | u64 n, n tokens | Starts a conversation, or a new one in the same account. |
-| 4 CLOSE | conversation (writable), user (signs, writable) | | Removes the account. The deposit goes back to the user. |
+| 0 `RUN` | model, conversation (writable) | u32 steps, u32 next step | Runs the steps. Anyone may send it. |
+| 1 `WRITE` | model (writable), owner (signer) | u64 offset, bytes | Writes weights. The signer of the initial write to an empty account becomes the owner. |
+| 2 `SEAL` | model (writable), owner (signer) | | Freezes the weights. |
+| 3 `OPEN` | conversation (writable), user (signer) | u64 n, n tokens (u16) | Starts a conversation, or restarts one in the same account. |
+| 4 `CLOSE` | conversation (writable), user (signer, writable) | | Moves all lamports to the user, which closes the account. |
 
-RUN only works on a sealed model. A prompt starts with token 0 and has 1 to 127 tokens.
+`RUN` requires a sealed model. A prompt has 1 to 127 tokens. The
+client starts every prompt with token 0.
 
-Error numbers: 1 wrong accounts, 2 not a SROK account or unknown instruction, 3 wrong model shape or not sealed,
-4 wrong step number, 5 conversation finished, 10 model account size, 11 conversation account, 12 data length,
-13 account of another program, 14 signature or write access missing, 20 not the model's owner, 21 sealed,
-22 bad offset, 30 not the conversation's user, 31 prompt length, 32 unknown token, 33 cannot close.
+Error codes:
 
-## Word pieces
+| Code | Meaning |
+| ---: | --- |
+| 1 | not exactly two accounts, or a duplicate account |
+| 2 | not a SROK account, or unknown instruction |
+| 3 | model shape does not match the build, or model not sealed |
+| 4 | wrong step number |
+| 5 | conversation finished |
+| 10 | model account size, or `RUN` data length |
+| 11 | conversation account: owner, size or not writable |
+| 12 | data length |
+| 13 | account owned by another program |
+| 14 | account not writable, or signature missing |
+| 20 | signer is not the model's owner |
+| 21 | model is sealed |
+| 22 | bad offset or length |
+| 30 | signer is not the conversation's user |
+| 31 | prompt length |
+| 32 | token id outside the vocabulary |
+| 33 | cannot close |
 
-Text is cut into pieces before it becomes tokens: a run of letters with the space before it, or one other character
-with the space before it. Inside a piece, the pair of tokens that was learned first is joined, again and again, until
-no known pair is left (byte-pair encoding).
+## Tokenizer
 
-`model/*.pieces` has one line per token: `end` (token 0, start and end of a text), `byte N`, or `join A B`.
-Only printable ASCII and the line break exist. Other characters are dropped.
+Byte-pair encoding over printable ASCII and newline. Text is split
+before merging: a run of letters with the preceding space, or one
+other character with the preceding space. Inside a split, the known
+merge with the lowest id is applied until none is left.
 
-## What the program does not do yet
+`model/*.pieces` has one line per token id: `end` (token 0, start and
+end of text), `byte N`, or `join A B`. Curly quotes, dashes, the
+ellipsis, tab and no-break space are mapped to ASCII, runs of spaces
+collapse to one, and any other character is dropped.
 
-- It has never been deployed. Everything here ran in LiteSVM on a PC.
-- Sealed weights cannot change, but a deployed program can be replaced by whoever holds its upgrade key.
-  The weights are only as final as the program.
-- The client talks to the local runtime only. It has no network code and adds no priority fees.
+## Not done
+
+- Never deployed. Everything here ran in LiteSVM on a PC.
+- A sealed model account cannot change, but the program can be
+  replaced by its upgrade authority. The weights are as final as the
+  program.
+- The client drives the local runtime only. It has no network code and
+  sets no priority fee.

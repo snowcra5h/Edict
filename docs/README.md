@@ -1,8 +1,8 @@
 # docs
 
-| File | What it is |
+| File | Content |
 | --- | --- |
-| `how-it-works.md` | The model, the whole-number arithmetic, the accounts, the instructions, the file formats. |
-| `costs.md` | What was measured, where, and how to measure it again. |
-| `packages.md` | Every outside package, its exact version, where it comes from and what it is for. |
-| `others.md` | Who ran a language model in a Solana program before, with what we could check ourselves. |
+| [`how-it-works.md`](how-it-works.md) | Architecture, fixed-point formulas, the packed kernel, steps, account layouts, instructions, error codes, tokenizer. |
+| [`costs.md`](costs.md) | Compute units, transactions, fees and rent for four model sizes, and how to measure them again. |
+| [`others.md`](others.md) | Prior work: language models computed by Solana programs before SROK, with what was verified. |
+| [`packages.md`](packages.md) | Every external package with its pinned version, source and purpose. |
