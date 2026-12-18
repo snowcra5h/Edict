@@ -14,10 +14,12 @@ four shapes. It takes a few minutes and needs what `program/` and
 only counts if the program returns the expected error code.
 
 - Ownership: a `WRITE` or `SEAL` from another key fails with 20, a
-  `WRITE` into the header or past the end with 22, `RUN` before the
-  seal with 3, `WRITE` after the seal with 21. The account then holds
-  the file's weights byte for byte. A model account owned by another
-  program fails with 13.
+  `WRITE` into the header, past the weights or into the coin with 22,
+  `OPEN` before the seal with 3, `SEAL` with a zero mint or a zero
+  minimum with 23, `WRITE` after the seal with 21. The account then
+  holds the file's weights byte for byte. A model account owned by
+  another program fails with 13, and `RUN` with a copy of the model at
+  another address with 6.
 - Differential: nine prompts, 40 tokens each, one step per
   transaction. After every step, every byte of the conversation
   account equals the `-DNAIVE` reference build.
@@ -37,6 +39,18 @@ only counts if the program returns the expected error code.
 - End: `RUN` on a finished conversation fails with 5. `OPEN` in the
   same account restarts it and gives the same answer. `CLOSE` empties
   the account and returns the whole deposit.
+- Coins: three mints and their token accounts are created by the
+  Token-2022 and SPL Token programs in LiteSVM. A model sealed to a
+  mint sits at the address derived from deployer and mint, and a
+  second one for the same pair fails in the system program. A holder
+  with exactly the minimum opens and gets the same answer. `OPEN`
+  fails with 40 without a token account, 44 with an empty one or one
+  unit below the minimum, 42 with another coin's account, 43 with
+  another wallet's account, and 41 with the mint, a wallet, or a
+  copied token account that no token program owns. After a burn below
+  the minimum, `OPEN` fails with 44 and the open conversation still
+  runs. A second coin on SPL Token gets its own model, a 165-byte
+  account passes there, and neither coin opens the other's model.
 
 **cost** measures compute units, transactions and fees for a shape
 with random weights, and compares every byte with the reference build
