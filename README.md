@@ -1,50 +1,85 @@
 # SROK
 
-SROK is a small language model made to run inside a Solana program: the weights sit in an account, and the program
-works out every word with whole numbers.
+A decoder-only transformer that runs inside a Solana program. The
+weights sit in one account, a conversation in another, and the program
+computes every token in integer arithmetic: 4-bit weights, 64-bit
+state, no floating point, no syscalls, no library. A `RUN` instruction
+executes the number of steps it is given and the conversation account
+keeps the position, so a token can span several transactions.
+
+The program is one freestanding C file of about 450 lines. Two models
+ship with it, `srok-1m` (1,130,496 parameters) and `srok-3m`
+(3,072,000 parameters). Both were trained from scratch on the same
+integer grid the program computes on, so `model/*.bin` holds exactly
+the weights that were scored.
+
+SROK is small because every compute unit on Solana is metered.
 
 Built for [AgenC](https://agenc.ag).
 
-**Status:** it runs on a local copy of Solana. It is not on devnet or mainnet yet.
+**Status.** Tested in LiteSVM 0.13.1, an in-process Solana runtime, as
+sBPF v3. Not deployed to devnet or mainnet.
 
-## An example
+## What it writes
 
-Prompt: `One day, a little robot`
+Prompt `One day, a little robot`, 60 tokens, greedy decoding. The
+output is wrapped at 72 columns here.
 
-> One day, a little robot was very hungry. He wanted to eat some food. He saw a big tree and thought, "I will eat
-> this tree."
-> The robot tried to climb the tree. He tried and tried, but he could not reach it. He felt sad. He wanted to
+`srok-1m`: 9 tokens in, 60 out, 92 transactions, 121.8 million compute
+units, 0.00046 SOL in base fees.
 
-Written by `srok-1m` (1.1 million parameters) inside the program, on a local copy of Solana: 60 tokens in
-92 transactions, 121.8 million compute units, 0.00046 SOL in base fees. It stops there because it was asked for
-60 tokens.
+```text
+One day, a little robot was very hungry. He wanted to eat some food. He
+saw a big tree and thought, "I will eat this tree."
+The robot tried to climb the tree. He tried and tried, but he could not
+reach it. He felt sad. He wanted to
+```
 
-The larger model, `srok-3m` (3.1 million parameters), on the same prompt:
+`srok-3m`: 7 tokens in, 60 out, 240 transactions, 308.4 million
+compute units, 0.0012 SOL in base fees.
 
-> One day, a little robot was walking in the park. The robot was very happy. It saw a big tree and wanted to climb
-> it. The robot was a bit fearful, but it was also very brave.
-> As the robot climbed the tree, it saw a little bird. The bird was also fearful
+```text
+One day, a little robot was walking in the park. The robot was very
+happy. It saw a big tree and wanted to climb it. The robot was a bit
+fearful, but it was also very brave.
+As the robot climbed the tree, it saw a little bird. The bird was also
+fearful
+```
 
-60 tokens in 240 transactions, 308.4 million compute units, 0.0012 SOL in base fees.
+Both stop because 60 tokens were requested, not at an end-of-text
+token. The training set is TinyStories, so that is the only register
+either model has.
 
-SROK writes short children's stories in simple English, because that is all it was trained on. It makes things up.
+## Quick start
 
-## Try it
+Linux or WSL, `clang` with the BPF target, `cc`, `python3` and Rust
+1.97 or newer. No Solana toolchain, no wallet, no SOL.
 
-You need Linux, or WSL on Windows, with `clang`, `python3` and Rust 1.97 or newer. No Solana tools, no wallet, no SOL.
+```sh
+git clone https://github.com/snowcra5h/SROK
+cd SROK
+# the sBPF program, plus a host build for the tests
+sh program/build.sh model/srok-1m.bin
+cargo run --release --bin ask -- "Once upon a time"
+```
 
-    git clone https://github.com/snowcra5h/SROK
-    cd SROK
-    sh program/build.sh model/srok-1m.bin
-    cargo run --release --bin ask -- "Once upon a time"
+`ask` boots LiteSVM in-process and loads the program into it. It then
+creates the model account, uploads the weights in 960-byte chunks,
+seals them, opens a conversation, runs it and closes it. Each of those
+is a transaction. Signature verification is off. The text goes to
+stdout and the cost to stderr. `--words N` sets how many tokens are
+written, 40 by default. A cold build takes a few minutes. After that a
+40-token answer takes 0.3 s with `srok-1m` and 1.0 s with `srok-3m`
+on a desktop PC.
 
-A build from nothing takes a few minutes. After that an answer takes under a second.
-
-`ask` starts a Solana runtime inside the process, puts the program on it, uploads and seals the weights, opens a
-conversation, runs it and closes it, all with transactions. It prints the text and what it cost.
-
-For the larger model: `sh program/build.sh model/srok-3m.bin`, then add `--model model/srok-3m`.
-To run all tests: `sh tests/run.sh`.
+```sh
+# the larger model
+sh program/build.sh model/srok-3m.bin
+cargo run --release --bin ask -- --model model/srok-3m --words 60 \
+  "Once upon a time"
+# every check on both models, then the cost measurement
+sh tests/run.sh
+```
 
 ## How it works
 
