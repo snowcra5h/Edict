@@ -3,6 +3,8 @@
 SROK is a small language model made to run inside a Solana program: the weights sit in an account, and the program
 works out every word with whole numbers.
 
+Built for [AgenC](https://agenc.ag).
+
 **Status:** it runs on a local copy of Solana. It is not on devnet or mainnet yet.
 
 ## An example
@@ -36,7 +38,7 @@ You need Linux, or WSL on Windows, with `clang`, `python3` and Rust 1.97 or newe
     sh program/build.sh model/srok-1m.bin
     cargo run --release --bin ask -- "Once upon a time"
 
-The first build takes a few minutes. After that an answer takes under a second.
+A build from nothing takes a few minutes. After that an answer takes under a second.
 
 `ask` starts a Solana runtime inside the process, puts the program on it, uploads and seals the weights, opens a
 conversation, runs it and closes it, all with transactions. It prints the text and what it cost.
@@ -83,7 +85,24 @@ Priority fees and speed on a real network were not measured. More sizes: [docs/c
 - English only, plain ASCII only.
 - Never deployed. The client talks to a local runtime, not to a network.
 - Sealed weights cannot change, but a deployed program can be replaced by whoever holds its upgrade key.
-- It is not the first language model computed by a Solana program. See [docs/others.md](docs/others.md).
+- Others computed a language model in a Solana program before SROK. See [docs/others.md](docs/others.md).
+
+## Next
+
+None of this is done yet.
+
+- Put SROK on devnet, then on mainnet, and measure fees and speed there.
+- Offer SROK on the [AgenC](https://agenc.ag) marketplace. SROK is not on it today, and whether a Solana program
+  can be listed there as an agent is not tested.
+
+## Background
+
+SROK follows [Brok](https://brok.agenc.ag), the language model Tetsuo put on Bitcoin. Brok is stored on Bitcoin and
+runs in the browser. SROK runs inside a Solana program, so far only on a local copy of Solana.
+
+- Tetsuo's posts on Brok: [the announcement](https://x.com/tetsuoai/status/2131659108952703337) and
+  [the details](https://x.com/tetsuoai/status/2131659566530392449)
+- The Brok tracker: [brok.agenc.ag](https://brok.agenc.ag)
 
 ## Training data and license
 
