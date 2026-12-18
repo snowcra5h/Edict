@@ -98,7 +98,7 @@ None of this is done yet.
 ## Background
 
 SROK follows [Brok](https://brok.agenc.ag), the language model Tetsuo put on Bitcoin. Brok is stored on Bitcoin and
-runs in the browser. SROK runs inside a Solana program, so far only on a local copy of Solana.
+runs in the browser. SROK runs inside a Solana program.
 
 - Tetsuo's posts on Brok: [the announcement](https://x.com/tetsuoai/status/2131659108952703337) and
   [the details](https://x.com/tetsuoai/status/2131659566530392449)
