@@ -143,22 +143,54 @@ Five instructions, selected by a leading u64:
 Account layouts, the fixed-point formulas and the error codes are in
 [docs/how-it-works.md](docs/how-it-works.md).
 
-## Measured costs
+## Evidence
 
-Measured on a PC, with the program running in a local Solana runtime (LiteSVM 0.13.1). Not on devnet or mainnet.
+`sh tests/run.sh` runs the real program in LiteSVM against both trained
+models. A refusal only counts if the program returns the expected
+error code.
+
+- **Differential.** A second build of the same file computes every sum
+  as a plain loop. After every single step, every byte of the
+  conversation account must match it.
+- **Against PyTorch.** The tokens for nine prompts must equal what
+  PyTorch wrote with the same weights.
+- **Packing.** The same answer sent one step per transaction and
+  packed into as few transactions as fit comes out identical.
+- **Ordering.** A repeated or skipped step is refused. A transaction
+  that runs out of compute changes nothing.
+- **Isolation.** Two conversations interleaved step by step give the
+  same answers, and one user cannot reopen or close the other's.
+- **Ownership.** Only the owner writes weights, nothing runs before
+  the seal, a sealed model cannot change, and weights in another
+  program's account are refused.
+- **Input.** Empty, oversized and out-of-vocabulary prompts are
+  refused. `RUN` on a finished conversation fails with error 5, and
+  `CLOSE` returns the whole deposit.
+
+## Cost
+
+Measured in LiteSVM 0.13.1 on a PC. LiteSVM executes the program with
+Agave's `solana-program-runtime` 4.0.0 and `solana-sbpf` 0.14.4, so the
+compute units should match a validator of that version. That is not
+verified on a network. Priority fees and latency are not measured.
 
 | | srok-1m | srok-3m |
 | --- | ---: | ---: |
-| Parameters | 1,130,496 | 3,072,000 |
-| Compute units per token | about 1.9 million | about 4.9 million |
+| Compute units per token | 1.924 million | 4.925 million |
+| Compute units per parameter and token | 1.70 | 1.60 |
 | Transactions to upload the weights, once | 593 | 1,604 |
-| Transactions for 60 tokens of story | 87 to 97 | 233 to 257 |
-| Base fees for that | 0.00044 to 0.00049 SOL | 0.0012 to 0.0013 SOL |
-| Deposit for the weights | 1.46 SOL | 3.96 SOL |
-| Deposit for one conversation | 0.23 SOL | 0.40 SOL |
+| Transactions for 60 tokens | 87 to 97 | 233 to 257 |
+| Base fees for 60 tokens | 0.00044 to 0.00049 SOL | 0.0012 to 0.0013 SOL |
+| Rent deposit, model account | 1.462 SOL | 3.962 SOL |
+| Rent deposit, one conversation | 0.228 SOL | 0.405 SOL |
 
-Deposits come back when an account is closed. They are worked out with the rate read from mainnet on 17 Dec 2026.
-Priority fees and speed on a real network were not measured. More sizes: [docs/costs.md](docs/costs.md).
+Compute units per token are the mean over positions 10 to 127,
+measured with random weights of the same shape. The 60-token rows are
+the trained models on seven prompts. Deposits are refunded when an
+account is closed and use the rate read from mainnet on 17 Dec 2026. A
+later token costs more than an early one, because attention reads
+every token before it. Four model sizes are in
+[docs/costs.md](docs/costs.md).
 
 ## Limits
 
