@@ -5,6 +5,11 @@
 //! sealed, a conversation is opened, run and closed. Two things differ from a
 //! network: the program is placed directly (no deploy), and signatures are not
 //! checked, so an address is enough to stand for a wallet.
+//!
+//! A model can belong to a coin. Its account then sits at an address derived
+//! from the deployer and the mint, and OPEN takes the caller's token account.
+//! The runtime ships the SPL Token and Token-2022 programs; `mint` and `hold`
+//! use them to make a mint and a token account for the tests and for `ask`.
 
 use crate::{Shape, Talk, FEE, HEADER, LIMIT};
 use litesvm::LiteSVM;
@@ -223,6 +228,38 @@ impl Chain {
         let s = Address::new_unique();
         let ixs = [self.create(user, &s, self.shape.session_bytes()), self.open_ix(&s, user, prompt, token)];
         self.send(user, &ixs).map(|_| s)
+    }
+
+    /// Makes a mint with 6 decimals at `mint`, run by `token_program`. Local
+    /// runtime only: the mint address does not sign. `authority` may mint.
+    pub fn mint(&mut self, authority: &Address, mint: &Address, token_program: &Address) -> Result<(), String> {
+        let init = [&[20u8, 6][..], &authority.to_bytes(), &[0]].concat(); // InitializeMint2, no freeze authority
+        let ixs = [
+            self.create_for(authority, mint, 82, token_program),
+            Instruction { program_id: *token_program, accounts: vec![AccountMeta::new(*mint, false)], data: init },
+        ];
+        self.send(authority, &ixs).map(|_| ())
+    }
+
+    /// Makes a token account of `owner` for `mint` and mints `amount` into it.
+    /// A Token-2022 account gets the immutable owner extension, as the
+    /// associated token accounts of pump.fun coins have: 170 bytes.
+    pub fn hold(&mut self, authority: &Address, mint: &Address, owner: &Address, amount: u64) -> Result<Address, String> {
+        let program = self.svm.get_account(mint).ok_or("no such mint")?.owner;
+        let (account, ext) = (Address::new_unique(), program == TOKEN_2022);
+        let one = |data: Vec<u8>, accounts| Instruction { program_id: program, accounts, data };
+        let mut ixs = vec![self.create_for(authority, &account, if ext { 170 } else { 165 }, &program)];
+        if ext {
+            ixs.push(one(vec![22], vec![AccountMeta::new(account, false)])); // InitializeImmutableOwner
+        }
+        let init = [&[18u8][..], &owner.to_bytes()].concat(); // InitializeAccount3
+        ixs.push(one(init, vec![AccountMeta::new(account, false), AccountMeta::new_readonly(*mint, false)]));
+        if amount > 0 {
+            let to = [&[7u8][..], &amount.to_le_bytes()].concat(); // MintTo
+            let accounts = vec![AccountMeta::new(*mint, false), AccountMeta::new(account, false), AccountMeta::new_readonly(*authority, true)];
+            ixs.push(one(to, accounts));
+        }
+        self.send(authority, &ixs).map(|_| account)
     }
 
     /// Runs until the conversation holds `target` tokens or the text ends.
