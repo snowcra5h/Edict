@@ -3692,6 +3692,7 @@ dependencies = [
  "libloading",
  "solana-account",
  "solana-address 2.9.1",
+ "solana-instruction",
  "srok",
 ]
 

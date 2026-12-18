@@ -12,3 +12,4 @@ srok = { path = "../client" }
 libloading.workspace = true
 solana-account.workspace = true
 solana-address.workspace = true
+solana-instruction.workspace = true

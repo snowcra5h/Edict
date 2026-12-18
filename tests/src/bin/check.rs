@@ -2,7 +2,7 @@
 //!
 //! usage: check model/NAME     (needs build/NAME.so and build/NAME-plain.so)
 
-use srok::chain::Chain;
+use srok::chain::{coin_of, model_of, Chain, TOKEN, TOKEN_2022};
 use srok::pieces::Pieces;
 use srok::{Shape, COIN, HEADER, T};
 use srok_tests::Plain;
@@ -192,5 +192,91 @@ fn main() {
     let back = c.balance(&ann) - before;
     assert!(back + 10_000 >= deposit && back <= deposit, "deposit {deposit}, got back {back}");
     ok("closing removes the account and gives the whole deposit back");
+
+    // ---- a model that belongs to a coin -----------------------------------
+    // The mints and token accounts are made by the Token-2022 and SPL Token
+    // programs that LiteSVM ships. MIN is 1,000 tokens at 6 decimals.
+    const MIN: u64 = 1_000_000_000;
+    let (coin, other, classic) = (Address::new_unique(), Address::new_unique(), Address::new_unique());
+    c.mint(&owner, &coin, &TOKEN_2022).unwrap();
+    c.mint(&owner, &other, &TOKEN_2022).unwrap();
+    c.mint(&owner, &classic, &TOKEN).unwrap();
+    let plain_model = c.model;
+    c.upload(&owner, &image, Some((coin, MIN))).unwrap();
+    let coin_model = c.model;
+    let on = c.bytes(&coin_model);
+    assert!(coin_model == model_of(&c.program, &owner, &coin) && coin_model != plain_model);
+    assert!(coin_of(&on) == Some((coin, MIN)) && on[HEADER..image.len()] == image[HEADER..]);
+    assert!(coin_of(&c.bytes(&plain_model)).is_none());
+    refused(c.send(&owner, &[c.seal_ix(&owner, Some((other, 1)))]), 21, "sealed again with another coin");
+    refused(c.upload(&owner, &image, Some((coin, 1))).map(|_| 0), 0, "a second model for the same deployer and coin");
+    ok("a model sealed with a coin sits at the address derived from deployer and mint, and keeps mint and minimum");
+
+    let p = &prompts[0];
+    let held = c.hold(&owner, &coin, &ann, MIN).unwrap();
+    let account = c.bytes(&held);
+    assert!(account.len() == 170 && account[165] == 2 && account[166..] == [7, 0, 0, 0]);
+    let s = c.open_with(&ann, p, Some(&held)).unwrap();
+    c.run(&ann, &s, p.len() + WORDS).unwrap();
+    assert!(c.talk(&s).tokens == srok::Talk::of(&finals[0]).tokens);
+    ok("a holder with exactly the minimum opens a conversation and gets the same answer");
+
+    refused(c.open(&ben, p).map(|_| 0), 40, "opened without a token account");
+    let empty = c.hold(&owner, &coin, &ben, 0).unwrap();
+    refused(c.open_with(&ben, p, Some(&empty)).map(|_| 0), 44, "opened with an empty token account");
+    ok("a wallet without the coin is refused");
+
+    let low = c.hold(&owner, &coin, &ben, MIN - 1).unwrap();
+    refused(c.open_with(&ben, p, Some(&low)).map(|_| 0), 44, "opened with one unit less than the minimum");
+    ok("a balance below the minimum is refused");
+
+    let wrong = c.hold(&owner, &other, &ben, 10 * MIN).unwrap();
+    refused(c.open_with(&ben, p, Some(&wrong)).map(|_| 0), 42, "opened with a token account of another coin");
+    ok("a token account of another coin is refused");
+
+    refused(c.open_with(&ben, p, Some(&held)).map(|_| 0), 43, "Ben opened with Ann's token account");
+    ok("someone else's token account is refused");
+
+    // what is not a token account: the mint, a wallet, and a copy of Ann's
+    // token account with Ben as owner that no token program holds
+    refused(c.open_with(&ben, p, Some(&coin)).map(|_| 0), 41, "the mint was taken as a token account");
+    refused(c.open_with(&ben, p, Some(&ann)).map(|_| 0), 41, "a wallet was taken as a token account");
+    let mut forged = account.clone();
+    forged[32..64].copy_from_slice(&ben.to_bytes());
+    let fake = Address::new_unique();
+    let acct = Account { lamports: 1 << 30, data: forged, owner: c.program, executable: false, rent_epoch: u64::MAX };
+    c.svm.set_account(fake, acct).unwrap();
+    refused(c.open_with(&ben, p, Some(&fake)).map(|_| 0), 41, "a forged token account was accepted");
+    ok("an account that no token program owns is refused, whatever its bytes say");
+
+    // the balance is read at OPEN: after a burn Ann cannot open again,
+    // and the conversation she has open still runs to its end
+    let burn = solana_instruction::Instruction {
+        program_id: TOKEN_2022,
+        accounts: vec![
+            solana_instruction::AccountMeta::new(held, false),
+            solana_instruction::AccountMeta::new(coin, false),
+            solana_instruction::AccountMeta::new_readonly(ann, true),
+        ],
+        data: [&[8u8][..], &1u64.to_le_bytes()].concat(),
+    };
+    c.send(&ann, &[burn]).unwrap();
+    refused(c.send(&ann, &[c.open_ix(&s, &ann, p, Some(&held))]), 44, "reopened after the balance fell");
+    refused(c.open_with(&ann, p, Some(&held)).map(|_| 0), 44, "opened after the balance fell");
+    c.run(&ann, &s, p.len() + WORDS + 4).unwrap();
+    assert!(c.talk(&s).tokens.len() == p.len() + WORDS + 4 || c.talk(&s).done);
+    ok("the balance is checked at OPEN: below the minimum nothing new opens, an open conversation runs on");
+
+    // a second coin, on the SPL Token program, has its own model
+    c.upload(&owner, &image, Some((classic, 1))).unwrap();
+    assert!(c.model == model_of(&c.program, &owner, &classic) && c.model != coin_model);
+    let old = c.hold(&owner, &classic, &ben, 1).unwrap();
+    assert!(c.bytes(&old).len() == 165);
+    let b = c.open_with(&ben, p, Some(&old)).unwrap();
+    refused(c.open_with(&ben, p, Some(&wrong)).map(|_| 0), 42, "the other coin opened this model");
+    c.model = coin_model;
+    refused(c.send(&ben, &c.run_ix(&b, 1, 0)), 6, "a conversation ran on the model of another coin");
+    refused(c.open_with(&ben, p, Some(&old)).map(|_| 0), 42, "a holder of one coin opened the model of another");
+    ok("each coin has its own model; SPL Token and Token-2022 accounts both pass, each only for its coin");
     println!("all checks passed");
 }
