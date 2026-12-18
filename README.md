@@ -1,5 +1,7 @@
 # SROK
 
+A language model that lives on Solana.
+
 A decoder-only transformer that runs inside a Solana program. The
 weights sit in one account, a conversation in another, and the program
 computes every token in integer arithmetic: 4-bit weights, 64-bit
