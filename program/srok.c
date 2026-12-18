@@ -12,12 +12,13 @@
  *   0 RUN    model, conversation (writable)          u32 steps, u32 next step
  *   1 WRITE  model (writable), owner (signer)        u64 offset, then the bytes
  *   2 SEAL   model (writable), owner (signer)        freezes the weights
- *   3 OPEN   conversation (writable), user (signer)  u64 n, then n tokens (u16)
+ *   3 OPEN   conversation (writable), user (signer), model     u64 n, then n tokens (u16)
  *   4 CLOSE  conversation (writable), user (signer, writable)  refunds the lamports
  *
- * Both accounts must be owned by this program. The signer of the initial
- * WRITE to an empty account becomes its owner. RUN requires a sealed model
- * and is permissionless: the result does not depend on the fee payer.
+ * Model and conversation must be owned by this program. The signer of the
+ * initial WRITE to an empty account becomes its owner. OPEN binds the
+ * conversation to one sealed model, and RUN refuses any other model. RUN is
+ * permissionless: the result does not depend on the fee payer.
  * Errors are returned as small integers, see the returns below and
  * docs/how-it-works.md.
  */
@@ -79,6 +80,7 @@ typedef struct {
     i64 best, besti;
     u64 kc[L][H][T / 16][HD];   /* keys: one u64 is 16 positions      */
     u64 vc[L][H][T][HD / 16];   /* values: one u64 is 16 numbers      */
+    u64 model[4];               /* the model it was opened for        */
 } session_t;
 
 /* ---- the kernel ---------------------------------------------------- */
@@ -381,24 +383,34 @@ enum { RUN, WRITE, SEAL, OPEN, CLOSE };
 
 __attribute__((section(".text"))) u64 entrypoint(u8 *in)
 {
-    if (*(const u64 *)in != 2) return 1;
+    u64 na = *(const u64 *)in;
+    if (na < 2 || na > 3) return 1;
     acct_t *a = (acct_t *)(in + 8);
     if (a->dup != 0xff) return 1;
     acct_t *b = (acct_t *)after(a);
     if (b->dup != 0xff) return 1;
     const u8 *p = after(b);
+    acct_t *c = 0;
+    if (na > 2) {
+        c = (acct_t *)p;
+        if (c->dup != 0xff) return 1;
+        p = after(c);
+    }
     u64 len = *(const u64 *)p;
     if (len < 8 || (len & 7)) return 12;
     const u64 *arg = (const u64 *)(p + 8);
     const u64 *id = (const u64 *)(p + 8 + len);
     if (!same(a->owner, id)) return 13;
     u64 what = arg[0];
+    if ((what == OPEN) != (na > 2)) return 1;
 
     if (what == RUN) {
         if (len != 16 || a->len != sizeof(model_t)) return 10;
         if (!same(b->owner, id) || b->len != sizeof(session_t) || !b->writable) return 11;
+        session_t *s = (session_t *)b->data;
+        if (s->magic == MAGIC && !same(s->model, a->key)) return 6;
         const u32 *n = (const u32 *)(arg + 1);
-        return run((const model_t *)a->data, (session_t *)b->data, n[0], n[1]);
+        return run((const model_t *)a->data, s, n[0], n[1]);
     }
     if (!a->writable || !b->signer) return 14;
 
@@ -430,6 +442,11 @@ __attribute__((section(".text"))) u64 entrypoint(u8 *in)
 
     if (what == OPEN) {
         if (len < 16) return 12;
+        if (!same(c->owner, id)) return 13;
+        if (c->len != sizeof(model_t)) return 10;
+        const model_t *m = (const model_t *)c->data;
+        if (m->magic != MAGIC) return 2;
+        if (m->sealed != 1) return 3;
         u64 n = arg[1];
         if (n < 1 || n >= T || len < 16 + ((2 * n + 7) & ~7ULL)) return 31;
         const u16 *t = (const u16 *)(arg + 2);
@@ -440,6 +457,7 @@ __attribute__((section(".text"))) u64 entrypoint(u8 *in)
         s->magic = MAGIC; s->pos = 0; s->step = 0; s->done = 0;
         s->nprompt = (u32)n; s->ntok = (u32)n;
         UNROLL for (int i = 0; i < 4; i++) s->user[i] = b->key[i];
+        UNROLL for (int i = 0; i < 4; i++) s->model[i] = c->key[i];
         return 0;
     }
     if (what == CLOSE) {

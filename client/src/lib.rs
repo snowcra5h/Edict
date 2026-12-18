@@ -37,7 +37,7 @@ impl Shape {
         HEADER + 256 * 8 + T * self.d / 2 + self.v * self.d / 2 + self.l * (64 + 6 * self.d * self.d)
     }
     pub fn session_bytes(&self) -> usize {
-        24 + 32 + 2 * (T + 8) + 8 * (2 * self.d + 4 * self.d) + 16 + self.l * self.d * T
+        24 + 32 + 2 * (T + 8) + 8 * (2 * self.d + 4 * self.d) + 16 + self.l * self.d * T + 32
     }
     /// Steps a word needs before the next one is chosen.
     pub fn body(&self) -> u32 {

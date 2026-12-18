@@ -70,8 +70,7 @@ fn main() {
     refused(c.send(&stranger, &[c.seal_ix(&stranger)]), 20, "a stranger sealed the model");
     refused(c.send(&owner, &[c.write_ix(&owner, 0, &[1; 8])]), 22, "write into the header");
     refused(c.send(&owner, &[c.write_ix(&owner, image.len() - 8, &[1; 16])]), 22, "write past the end");
-    let s = c.open(&ann, &prompts[0]).unwrap();
-    refused(c.send(&ann, &c.run_ix(&s, 1, 0)), 3, "ran on weights that are not sealed");
+    refused(c.open(&ann, &prompts[0]).map(|_| 0), 3, "opened on weights that are not sealed");
     ok("only the owner can write weights, and nothing runs before they are sealed");
 
     let mut c = Chain::new(&so, shape);
@@ -93,8 +92,12 @@ fn main() {
     let fake = Account { lamports: 1 << 40, data: on.clone(), owner: Address::new_unique(), executable: false, rent_epoch: u64::MAX };
     c.svm.set_account(c.model, fake).unwrap();
     refused(c.send(&ann, &c.run_ix(&s, 1, 0)), 13, "ran on weights from another program");
+    c.model = Address::new_unique();
+    let copy = Account { lamports: 1 << 40, data: on.clone(), owner: c.program, executable: false, rent_epoch: u64::MAX };
+    c.svm.set_account(c.model, copy).unwrap();
+    refused(c.send(&ann, &c.run_ix(&s, 1, 0)), 6, "ran on another model than the one it was opened for");
     c.model = real;
-    ok("weights in an account of another program are refused");
+    ok("weights in an account of another program are refused, and a conversation runs only on its own model");
 
     // ---- the answers ---------------------------------------------------
     let (mut steps, mut txs, mut finals) = (0, 0, vec![]);

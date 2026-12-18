@@ -128,7 +128,9 @@ impl Chain {
     pub fn open_ix(&self, session: &Address, user: &Address, prompt: &[u16]) -> Instruction {
         let mut arg = (prompt.len() as u64).to_le_bytes().to_vec();
         arg.extend(prompt.iter().flat_map(|t| t.to_le_bytes()));
-        self.ix(AccountMeta::new(*session, false), AccountMeta::new_readonly(*user, true), data(3, &arg))
+        let mut ix = self.ix(AccountMeta::new(*session, false), AccountMeta::new_readonly(*user, true), data(3, &arg));
+        ix.accounts.push(AccountMeta::new_readonly(self.model, false));
+        ix
     }
 
     pub fn close_ix(&self, session: &Address, user: &Address) -> Instruction {
