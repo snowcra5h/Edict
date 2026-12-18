@@ -92,7 +92,7 @@ client simulates to find how many steps fit.
 Both accounts are owned by the program. All integers are
 little-endian.
 
-**Model.** One per model, 567,688 bytes for `srok-1m` and 1,538,504
+**Model.** One per model, 567,728 bytes for `srok-1m` and 1,538,544
 for `srok-3m`.
 
 | Bytes | Content |
@@ -102,13 +102,15 @@ for `srok-3m`.
 | 24-55 | owner: the key that may write until the seal |
 | 56-71 | unused |
 | 72- | softmax table (256 u64), position embeddings, token embeddings, layers |
+| last 40 | coin: token mint (32 bytes) and minimum balance (u64), zero without a coin |
 
 A layer is eight i64 scales (query, key, value, output, up, down,
 score, unused) followed by the six matrices in that order.
-`model/*.bin` is this account with seal and owner zeroed.
+`model/*.bin` is this account without the last 40 bytes, with seal
+and owner zeroed. `WRITE` cannot reach the last 40 bytes.
 
-**Conversation.** One per user and prompt, 88,408 bytes for `srok-1m`
-and 157,016 for `srok-3m`.
+**Conversation.** One per user and prompt, 88,440 bytes for `srok-1m`
+and 157,048 for `srok-3m`.
 
 | Bytes | Content |
 | --- | --- |
@@ -116,6 +118,7 @@ and 157,016 for `srok-3m`.
 | 24-55 | user: the key that opened it |
 | 56-327 | tokens (u16) |
 | 328- | state, scratch, running best score, key cache, value cache |
+| last 32 | model: the account it was opened on |
 
 The caches hold 4 bits per layer, position and dimension, `L * D * T`
 bytes in total.
@@ -128,22 +131,24 @@ The data starts with a u64 tag and is padded to a multiple of 8 bytes.
 | --- | --- | --- | --- |
 | 0 `RUN` | model, conversation (writable) | u32 steps, u32 next step | Runs the steps. Anyone may send it. |
 | 1 `WRITE` | model (writable), owner (signer) | u64 offset, bytes | Writes weights. The signer of the initial write to an empty account becomes the owner. |
-| 2 `SEAL` | model (writable), owner (signer) | | Freezes the weights. |
-| 3 `OPEN` | conversation (writable), user (signer) | u64 n, n tokens (u16) | Starts a conversation, or restarts one in the same account. |
+| 2 `SEAL` | model (writable), owner (signer) | nothing, or mint (32 bytes) and u64 minimum | Freezes the weights. With a mint, the model belongs to that coin. |
+| 3 `OPEN` | conversation (writable), user (signer), model, token account if the model has a coin | u64 n, n tokens (u16) | Starts a conversation, or restarts one in the same account. |
 | 4 `CLOSE` | conversation (writable), user (signer, writable) | | Moves all lamports to the user, which closes the account. |
 
-`RUN` requires a sealed model. A prompt has 1 to 127 tokens. The
-client starts every prompt with token 0.
+`OPEN` requires a sealed model and stores its address in the
+conversation. `RUN` with any other model fails with error 6. A prompt
+has 1 to 127 tokens. The client starts every prompt with token 0.
 
 Error codes:
 
 | Code | Meaning |
 | ---: | --- |
-| 1 | not exactly two accounts, or a duplicate account |
+| 1 | wrong number of accounts, or a duplicate account |
 | 2 | not a SROK account, or unknown instruction |
 | 3 | model shape does not match the build, or model not sealed |
 | 4 | wrong step number |
 | 5 | conversation finished |
+| 6 | conversation was opened on another model |
 | 10 | model account size, or `RUN` data length |
 | 11 | conversation account: owner, size or not writable |
 | 12 | data length |
@@ -152,10 +157,48 @@ Error codes:
 | 20 | signer is not the model's owner |
 | 21 | model is sealed |
 | 22 | bad offset or length |
+| 23 | `SEAL` with a zero mint or a zero minimum |
 | 30 | signer is not the conversation's user |
 | 31 | prompt length |
 | 32 | token id outside the vocabulary |
 | 33 | cannot close |
+| 40 | the model has a coin and no token account was passed |
+| 41 | not an initialized token account of SPL Token or Token-2022 |
+| 42 | token account of another mint |
+| 43 | token account of another wallet |
+| 44 | balance below the minimum |
+
+## Coins
+
+`SEAL` with 40 bytes of data stores a token mint and a minimum balance
+behind the weights. The minimum is in the token's smallest unit and at
+least 1. `OPEN` on such a model takes the signer's token account as
+fourth account and reads it. There is no call into the token program.
+
+A token account of SPL Token is 165 bytes. Token-2022 appends a type
+byte (2 for an account) and extensions; a holder's account of a
+pump.fun coin is 170 bytes with the immutable owner extension.
+
+| Bytes | Content | Check |
+| --- | --- | --- |
+| account owner | the program that holds the account | SPL Token or Token-2022, else 41 |
+| length | | at least 165 and not 355, the size of a multisig, else 41 |
+| 0-31 | mint | equals the model's mint, else 42 |
+| 32-63 | owner | equals the signer, else 43 |
+| 64-71 | amount (u64) | at least the minimum, else 44 |
+| 108 | state | 1 initialized or 2 frozen, else 41 |
+| 165 | type, if longer than 165 | 2, else 41 |
+
+The balance is read at `OPEN` only, also when a conversation is
+restarted in the same account. `RUN` does not look at it.
+
+The client puts a coin's model at
+`createWithSeed(deployer, seed, program id)`, which is
+`sha256(deployer, seed, program id)`, with the leading 32 characters of
+the mint's base58 address as seed. The system program creates the
+account there and refuses a second one. The program itself computes no
+hash and does not check the address, so mint and deployer together
+identify a coin's model.
 
 ## Tokenizer
 

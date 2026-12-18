@@ -13,7 +13,7 @@ checksums, and the build runs with `--locked`.
 | --- | --- | --- |
 | `litesvm` | 0.13.1 | In-process Solana runtime. Runs the program without a network. |
 | `solana-account` | 3.4.0 | Account type. |
-| `solana-address` | 2.9.1 | Address type. |
+| `solana-address` | 2.9.1 | Address type. Features `decode` (base58 text) and `sha2` (address with seed, for a coin's model). |
 | `solana-compute-budget-interface` | 3.0.0 | The instruction that sets a transaction's compute unit limit. |
 | `solana-instruction` | 3.2.0 | Instruction type. |
 | `solana-message` | 3.1.0 | Transaction message type. |
@@ -27,6 +27,9 @@ cryptography, serialization and data structures. No git or path
 sources.
 
 `program/srok.c` has no dependencies.
+
+LiteSVM contains the SPL Token and Token-2022 programs as binaries.
+The coin tests create their mints and token accounts with them.
 
 ## Training (Python)
 
