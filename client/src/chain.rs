@@ -17,6 +17,29 @@ use solana_transaction::Transaction;
 /// Bytes of weights in one upload transaction.
 const CHUNK: usize = 960;
 
+/// The two programs a coin's token accounts can belong to.
+pub const TOKEN: Address = Address::from_str_const("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
+pub const TOKEN_2022: Address = Address::from_str_const("TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");
+
+/// The seed of a coin's model account: the first 32 characters of the mint address.
+pub fn seed(mint: &Address) -> String {
+    mint.to_string().chars().take(32).collect()
+}
+
+/// Where the model of a coin sits: the system program's address with seed,
+/// from the deployer, the seed of the mint, and the program.
+pub fn model_of(program: &Address, deployer: &Address, mint: &Address) -> Address {
+    Address::create_with_seed(deployer, &seed(mint), program).expect("address with seed")
+}
+
+/// What a sealed model account says about its coin: the mint and the least balance.
+pub fn coin_of(account: &[u8]) -> Option<(Address, u64)> {
+    let at = account.len().checked_sub(crate::COIN)?;
+    let mint: [u8; 32] = account[at..at + 32].try_into().unwrap();
+    let min = u64::from_le_bytes(account[at + 32..].try_into().unwrap());
+    (mint != [0; 32]).then(|| (Address::from(mint), min))
+}
+
 pub struct Chain {
     pub svm: LiteSVM,
     pub program: Address,
@@ -37,8 +60,12 @@ fn data(what: u64, rest: &[u8]) -> Vec<u8> {
 impl Chain {
     /// A fresh chain with the program on it and an empty model account.
     pub fn new(so: &[u8], shape: Shape) -> Chain {
+        Chain::at(so, shape, Address::new_unique())
+    }
+
+    /// The same, with the program at a given address.
+    pub fn at(so: &[u8], shape: Shape, program: Address) -> Chain {
         let mut svm = LiteSVM::new().with_sigverify(false).with_transaction_history(0);
-        let program = Address::new_unique();
         svm.add_program(program, so).expect("the runtime refused the program");
         Chain { svm, program, model: Address::new_unique(), shape, txs: 0, units: 0 }
     }
@@ -93,13 +120,35 @@ impl Chain {
 
     /// The system program's "create account": space, deposit, and who owns it.
     pub fn create(&self, payer: &Address, new: &Address, space: usize) -> Instruction {
+        self.create_for(payer, new, space, &self.program)
+    }
+
+    fn create_for(&self, payer: &Address, new: &Address, space: usize, owner: &Address) -> Instruction {
         let mut d = 0u32.to_le_bytes().to_vec();
+        d.extend(self.svm.minimum_balance_for_rent_exemption(space).to_le_bytes());
+        d.extend((space as u64).to_le_bytes());
+        d.extend(owner.to_bytes());
+        Instruction {
+            program_id: Address::default(),
+            accounts: vec![AccountMeta::new(*payer, true), AccountMeta::new(*new, true)],
+            data: d,
+        }
+    }
+
+    /// The system program's "create account with seed", for the model of a coin.
+    /// The payer is the base of the address, so no second signature is needed.
+    pub fn create_seeded(&self, payer: &Address, mint: &Address, space: usize) -> Instruction {
+        let seed = seed(mint);
+        let mut d = 3u32.to_le_bytes().to_vec();
+        d.extend(payer.to_bytes());
+        d.extend((seed.len() as u64).to_le_bytes());
+        d.extend(seed.as_bytes());
         d.extend(self.svm.minimum_balance_for_rent_exemption(space).to_le_bytes());
         d.extend((space as u64).to_le_bytes());
         d.extend(self.program.to_bytes());
         Instruction {
             program_id: Address::default(),
-            accounts: vec![AccountMeta::new(*payer, true), AccountMeta::new(*new, true)],
+            accounts: vec![AccountMeta::new(*payer, true), AccountMeta::new(model_of(&self.program, payer, mint), false)],
             data: d,
         }
     }
@@ -121,15 +170,20 @@ impl Chain {
         self.ix(AccountMeta::new(self.model, false), AccountMeta::new_readonly(*owner, true), data(1, &arg))
     }
 
-    pub fn seal_ix(&self, owner: &Address) -> Instruction {
-        self.ix(AccountMeta::new(self.model, false), AccountMeta::new_readonly(*owner, true), data(2, &[]))
+    /// Seals the weights. With a coin, the model keeps its mint and the least
+    /// balance (in the token's smallest unit) that may open a conversation.
+    pub fn seal_ix(&self, owner: &Address, coin: Option<(Address, u64)>) -> Instruction {
+        let arg = coin.map(|(mint, min)| [&mint.to_bytes()[..], &min.to_le_bytes()].concat()).unwrap_or_default();
+        self.ix(AccountMeta::new(self.model, false), AccountMeta::new_readonly(*owner, true), data(2, &arg))
     }
 
-    pub fn open_ix(&self, session: &Address, user: &Address, prompt: &[u16]) -> Instruction {
+    /// `token` is the user's token account, needed when the model has a coin.
+    pub fn open_ix(&self, session: &Address, user: &Address, prompt: &[u16], token: Option<&Address>) -> Instruction {
         let mut arg = (prompt.len() as u64).to_le_bytes().to_vec();
         arg.extend(prompt.iter().flat_map(|t| t.to_le_bytes()));
         let mut ix = self.ix(AccountMeta::new(*session, false), AccountMeta::new_readonly(*user, true), data(3, &arg));
         ix.accounts.push(AccountMeta::new_readonly(self.model, false));
+        ix.accounts.extend(token.map(|t| AccountMeta::new_readonly(*t, false)));
         ix
     }
 
@@ -138,24 +192,36 @@ impl Chain {
     }
 
     /// Creates the model account, uploads the weights and seals them.
-    pub fn upload(&mut self, owner: &Address, model: &[u8]) -> Result<(), String> {
-        assert_eq!(model.len(), self.shape.model_bytes(), "model file size");
+    /// With a coin, the account goes to the address derived from owner and mint.
+    pub fn upload(&mut self, owner: &Address, model: &[u8], coin: Option<(Address, u64)>) -> Result<(), String> {
+        assert_eq!(model.len(), self.shape.file_bytes(), "model file size");
+        if let Some((mint, _)) = coin {
+            self.model = model_of(&self.program, owner, &mint);
+        }
         let body = &model[HEADER..];
         for (i, chunk) in body.chunks(CHUNK).enumerate() {
             let mut ixs = vec![];
             if i == 0 {
-                ixs.push(self.create(owner, &self.model, model.len()));
+                ixs.push(match coin {
+                    Some((mint, _)) => self.create_seeded(owner, &mint, self.shape.model_bytes()),
+                    None => self.create(owner, &self.model, self.shape.model_bytes()),
+                });
             }
             ixs.push(self.write_ix(owner, HEADER + i * CHUNK, chunk));
             self.send(owner, &ixs)?;
         }
-        self.send(owner, &[self.seal_ix(owner)]).map(|_| ())
+        self.send(owner, &[self.seal_ix(owner, coin)]).map(|_| ())
     }
 
     /// Creates a conversation account and opens it with a prompt.
     pub fn open(&mut self, user: &Address, prompt: &[u16]) -> Result<Address, String> {
+        self.open_with(user, prompt, None)
+    }
+
+    /// The same for the model of a coin: `token` is the user's token account.
+    pub fn open_with(&mut self, user: &Address, prompt: &[u16], token: Option<&Address>) -> Result<Address, String> {
         let s = Address::new_unique();
-        let ixs = [self.create(user, &s, self.shape.session_bytes()), self.open_ix(&s, user, prompt)];
+        let ixs = [self.create(user, &s, self.shape.session_bytes()), self.open_ix(&s, user, prompt, token)];
         self.send(user, &ixs).map(|_| s)
     }
 

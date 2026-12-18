@@ -4,7 +4,7 @@
 
 use srok::chain::Chain;
 use srok::pieces::Pieces;
-use srok::{Shape, HEADER, T};
+use srok::{Shape, COIN, HEADER, T};
 use srok_tests::Plain;
 use solana_account::Account;
 use solana_address::Address;
@@ -64,13 +64,16 @@ fn main() {
     // ---- the weights -------------------------------------------------
     let mut c = Chain::new(&so, shape);
     let (owner, stranger, ann, ben) = (c.wallet(), c.wallet(), c.wallet(), c.wallet());
-    let first = [c.create(&owner, &c.model, image.len()), c.write_ix(&owner, HEADER, &image[HEADER..HEADER + 960])];
+    let first = [c.create(&owner, &c.model, shape.model_bytes()), c.write_ix(&owner, HEADER, &image[HEADER..HEADER + 960])];
     c.send(&owner, &first).unwrap();
     refused(c.send(&stranger, &[c.write_ix(&stranger, HEADER, &[1; 8])]), 20, "a stranger wrote weights");
-    refused(c.send(&stranger, &[c.seal_ix(&stranger)]), 20, "a stranger sealed the model");
+    refused(c.send(&stranger, &[c.seal_ix(&stranger, None)]), 20, "a stranger sealed the model");
     refused(c.send(&owner, &[c.write_ix(&owner, 0, &[1; 8])]), 22, "write into the header");
-    refused(c.send(&owner, &[c.write_ix(&owner, image.len() - 8, &[1; 16])]), 22, "write past the end");
+    refused(c.send(&owner, &[c.write_ix(&owner, image.len() - 8, &[1; 16])]), 22, "write past the weights");
+    refused(c.send(&owner, &[c.write_ix(&owner, image.len(), &[1; 8])]), 22, "write into the coin");
     refused(c.open(&ann, &prompts[0]).map(|_| 0), 3, "opened on weights that are not sealed");
+    refused(c.send(&owner, &[c.seal_ix(&owner, Some((Address::default(), 1)))]), 23, "sealed to an empty mint");
+    refused(c.send(&owner, &[c.seal_ix(&owner, Some((Address::new_unique(), 0)))]), 23, "sealed with a minimum of zero");
     ok("only the owner can write weights, and nothing runs before they are sealed");
 
     let mut c = Chain::new(&so, shape);
@@ -78,10 +81,11 @@ fn main() {
     for w in [owner, stranger, ann, ben] {
         c.svm.airdrop(&w, 1_000_000_000_000).unwrap();
     }
-    c.upload(&owner, &image).unwrap();
+    c.upload(&owner, &image, None).unwrap();
     let up = c.txs;
     let on = c.bytes(&c.model);
-    assert!(on[HEADER..] == image[HEADER..] && on[16] == 1 && on[24..56] == owner.to_bytes());
+    assert!(on[HEADER..image.len()] == image[HEADER..] && on[16] == 1 && on[24..56] == owner.to_bytes());
+    assert!(on.len() == image.len() + COIN && on[image.len()..] == [0; COIN]);
     refused(c.send(&owner, &[c.write_ix(&owner, HEADER, &[1; 8])]), 21, "write after the seal");
     assert!(c.bytes(&c.model) == on);
     ok(&format!("the account holds the file's weights after {up} transactions, and a sealed model cannot change"));
@@ -158,14 +162,14 @@ fn main() {
     }
     assert!(c.bytes(&a) == finals[0], "Ann's answer changed");
     assert!(c.talk(&b).tokens == srok::Talk::of(&finals[1]).tokens, "Ben's answer changed");
-    refused(c.send(&ben, &[c.open_ix(&a, &ben, pb)]), 30, "Ben reopened Ann's conversation");
+    refused(c.send(&ben, &[c.open_ix(&a, &ben, pb, None)]), 30, "Ben reopened Ann's conversation");
     refused(c.send(&ben, &[c.close_ix(&a, &ben)]), 30, "Ben closed Ann's conversation");
     assert!(c.bytes(&a) == finals[0]);
     ok("two conversations mixed step by step give the same answers, and neither user can touch the other's");
 
     // ---- prompts the program must refuse ---------------------------------
     for (p, code) in [(vec![], 31), (vec![0; T], 31), (vec![0, shape.v as u16], 32)] {
-        refused(c.send(&ann, &[c.open_ix(&a, &ann, &p)]), code, "a bad prompt was accepted");
+        refused(c.send(&ann, &[c.open_ix(&a, &ann, &p, None)]), code, "a bad prompt was accepted");
     }
     assert!(c.bytes(&a) == finals[0]);
     ok("an empty prompt, a too long one and an unknown token are refused");
@@ -177,7 +181,7 @@ fn main() {
     refused(c.send(&ann, &c.run_ix(&a, 1, t.step)), 5, "ran past the end");
     ok(&format!("a conversation stops for good at {} tokens", t.tokens.len()));
 
-    c.send(&ann, &[c.open_ix(&a, &ann, pa)]).unwrap();
+    c.send(&ann, &[c.open_ix(&a, &ann, pa, None)]).unwrap();
     c.run(&ann, &a, pa.len() + WORDS).unwrap();
     assert!(c.talk(&a).tokens == srok::Talk::of(&finals[0]).tokens);
     ok("the user can ask again in the same account and gets the same answer");

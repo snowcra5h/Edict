@@ -15,7 +15,8 @@ publish = false
 litesvm = "=0.13.1"
 # The types a Solana transaction is made of. Versions are the ones litesvm 0.13.1 uses.
 solana-account = "=3.4.0"
-solana-address = "=2.9.1"
+# decode: addresses as text. sha2: the address of a coin's model, derived with a seed.
+solana-address = { version = "=2.9.1", features = ["decode", "sha2"] }
 solana-compute-budget-interface = "=3.0.0"
 solana-instruction = "=3.2.0"
 solana-message = "=3.1.0"

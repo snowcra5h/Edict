@@ -33,7 +33,7 @@ fn model(s: Shape) -> Vec<u8> {
     let (d, l, v) = (s.d, s.l, s.v);
     let mut r = Rng(1);
     let mut m = vec![0u8; s.model_bytes()];
-    for c in m[HEADER..].chunks_mut(8) {
+    for c in m[HEADER..s.file_bytes()].chunks_mut(8) {
         c.copy_from_slice(&r.next().to_le_bytes());
     }
     for (i, x) in [MAGIC, d as u32, l as u32, v as u32, 1].iter().enumerate() {

@@ -45,7 +45,7 @@ fn main() {
 
     let mut chain = Chain::new(&so, shape);
     let owner = chain.wallet();
-    chain.upload(&owner, &image).expect("upload");
+    chain.upload(&owner, &image, None).expect("upload");
     let setup = chain.txs;
 
     let user = chain.wallet();

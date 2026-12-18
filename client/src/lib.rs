@@ -13,6 +13,8 @@ pub const FEE: u64 = 5000;
 pub const MAGIC: u32 = 0x4B4F_5253;
 /// Bytes of a model file before the weights start.
 pub const HEADER: usize = 72;
+/// Bytes a model account has after the weights: the coin's mint and the minimum balance.
+pub const COIN: usize = 40;
 /// The last steps of a word look at one eighth of the vocabulary each.
 pub const HEADS: u32 = 8;
 
@@ -33,8 +35,13 @@ impl Shape {
     pub fn parameters(&self) -> usize {
         self.v * self.d + T * self.d + self.l * 12 * self.d * self.d
     }
-    pub fn model_bytes(&self) -> usize {
+    /// Size of a model file: header and weights.
+    pub fn file_bytes(&self) -> usize {
         HEADER + 256 * 8 + T * self.d / 2 + self.v * self.d / 2 + self.l * (64 + 6 * self.d * self.d)
+    }
+    /// Size of a model account: the file, then the coin and its minimum.
+    pub fn model_bytes(&self) -> usize {
+        self.file_bytes() + COIN
     }
     pub fn session_bytes(&self) -> usize {
         24 + 32 + 2 * (T + 8) + 8 * (2 * self.d + 4 * self.d) + 16 + self.l * self.d * T + 32

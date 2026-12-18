@@ -11,14 +11,20 @@
  *
  *   0 RUN    model, conversation (writable)          u32 steps, u32 next step
  *   1 WRITE  model (writable), owner (signer)        u64 offset, then the bytes
- *   2 SEAL   model (writable), owner (signer)        freezes the weights
- *   3 OPEN   conversation (writable), user (signer), model     u64 n, then n tokens (u16)
+ *   2 SEAL   model (writable), owner (signer)        freezes the weights; optional
+ *                                                    32-byte mint and u64 minimum
+ *   3 OPEN   conversation (writable), user (signer), model, [token account]
+ *                                                    u64 n, then n tokens (u16)
  *   4 CLOSE  conversation (writable), user (signer, writable)  refunds the lamports
  *
  * Model and conversation must be owned by this program. The signer of the
  * initial WRITE to an empty account becomes its owner. OPEN binds the
  * conversation to one sealed model, and RUN refuses any other model. RUN is
  * permissionless: the result does not depend on the fee payer.
+ *
+ * A model sealed with a mint belongs to that coin. OPEN on it needs the
+ * signer's token account for the mint with at least the minimum balance.
+ * The token account is only read, there is no call into the token program.
  * Errors are returned as small integers, see the returns below and
  * docs/how-it-works.md.
  */
@@ -68,6 +74,8 @@ typedef struct {
     u64 pos[T * D / 16];        /* position vectors, row by row       */
     u64 emb[V * D / 16];        /* word vectors, also the output      */
     layer_t layer[L];
+    u64 coin[4];                /* mint of its coin, zero: no coin    */
+    u64 min;                    /* least balance that may OPEN        */
 } model_t;
 
 typedef struct {
@@ -380,21 +388,36 @@ INL int same(const u64 *a, const u64 *b)
 
 enum { RUN, WRITE, SEAL, OPEN, CLOSE };
 #define HEADER 72               /* bytes of model_t before the weights */
+#define WEND (sizeof(model_t) - 40) /* end of the weights: coin, min follow */
+
+/* SPL Token (TokenkegQ...) or Token-2022 (TokenzQd...), as four u64 */
+INL int token_program(const u64 *k)
+{
+    return (k[0] == 0x93A165D7E1F6DD06ULL && k[1] == 0xAC79EBCE46E1CBD9ULL &&
+            k[2] == 0x91375B5FED85B41CULL && k[3] == 0xA900FF7E85F58C3AULL) ||
+           (k[0] == 0xDE8F75EEE1F6DD06ULL && k[1] == 0xDACD6CE4BC5D4218ULL &&
+            k[2] == 0x270DB9834DFC1AB6ULL && k[3] == 0xFC8BA1D828F9BDFEULL);
+}
 
 __attribute__((section(".text"))) u64 entrypoint(u8 *in)
 {
     u64 na = *(const u64 *)in;
-    if (na < 2 || na > 3) return 1;
+    if (na < 2 || na > 4) return 1;
     acct_t *a = (acct_t *)(in + 8);
     if (a->dup != 0xff) return 1;
     acct_t *b = (acct_t *)after(a);
     if (b->dup != 0xff) return 1;
     const u8 *p = after(b);
-    acct_t *c = 0;
+    acct_t *c = 0, *d = 0;
     if (na > 2) {
         c = (acct_t *)p;
         if (c->dup != 0xff) return 1;
         p = after(c);
+    }
+    if (na > 3) {
+        d = (acct_t *)p;
+        if (d->dup != 0xff) return 1;
+        p = after(d);
     }
     u64 len = *(const u64 *)p;
     if (len < 8 || (len & 7)) return 12;
@@ -424,13 +447,18 @@ __attribute__((section(".text"))) u64 entrypoint(u8 *in)
         if (m->magic != MAGIC || !same(m->owner, b->key)) return 20;
         if (m->sealed) return 21;
         if (what == SEAL) {
-            if (len != 8) return 12;
+            if (len == 48) {
+                /* a coin: its mint, and the least balance, at least 1 */
+                if (!(arg[1] | arg[2] | arg[3] | arg[4]) || !arg[5]) return 23;
+                UNROLL for (int i = 0; i < 4; i++) m->coin[i] = arg[1 + i];
+                m->min = arg[5];
+            } else if (len != 8) return 12;
             m->sealed = 1;
             return 0;
         }
         if (len < 24) return 12;
         u64 off = arg[1], n = (len - 16) / 8;
-        if ((off & 7) || off < HEADER || off > sizeof(model_t) || n > (sizeof(model_t) - off) / 8) return 22;
+        if ((off & 7) || off < HEADER || off > WEND || n > (WEND - off) / 8) return 22;
         u64 *to = (u64 *)(a->data + off);
         for (u64 i = 0; i < n; i++) to[i] = arg[2 + i];
         return 0;
@@ -447,6 +475,18 @@ __attribute__((section(".text"))) u64 entrypoint(u8 *in)
         const model_t *m = (const model_t *)c->data;
         if (m->magic != MAGIC) return 2;
         if (m->sealed != 1) return 3;
+        if (m->coin[0] | m->coin[1] | m->coin[2] | m->coin[3]) {
+            /* token account: mint 0..31, owner 32..63, amount 64..71, state 108;
+               Token-2022 appends a type byte (2: account) and extensions */
+            if (!d) return 40;
+            if (!token_program(d->owner) || d->len < 165 || d->len == 355) return 41;
+            if (d->len > 165 && d->data[165] != 2) return 41;
+            if (d->data[108] != 1 && d->data[108] != 2) return 41;
+            const u64 *t = (const u64 *)d->data;
+            if (!same(t, m->coin)) return 42;
+            if (!same(t + 4, b->key)) return 43;
+            if (t[8] < m->min) return 44;
+        }
         u64 n = arg[1];
         if (n < 1 || n >= T || len < 16 + ((2 * n + 7) & ~7ULL)) return 31;
         const u16 *t = (const u16 *)(arg + 2);
