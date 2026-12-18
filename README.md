@@ -194,46 +194,72 @@ every token before it. Four model sizes are in
 
 ## Limits
 
-- It is small. It writes simple stories and loses the thread. It does not answer questions or know facts.
-- It holds 128 tokens, about 80 to 90 words, prompt included. Most stories do not fit, so it often stops mid-way.
-- It always picks the most likely word. The same prompt always gives the same answer, and it tends to repeat itself.
-- English only, plain ASCII only.
-- Never deployed. The client talks to a local runtime, not to a network.
-- Sealed weights cannot change, but a deployed program can be replaced by whoever holds its upgrade key.
-- Others computed a language model in a Solana program before SROK. See [docs/others.md](docs/others.md).
+- Never deployed. The client drives a local runtime and has no network
+  code.
+- Context is 128 tokens, prompt included. Most stories do not fit.
+- Greedy decoding only, so it repeats itself.
+- Printable ASCII and newline. Curly quotes, dashes and the ellipsis
+  are mapped to ASCII, anything else is dropped.
+- It writes TinyStories English. It does not answer questions and it
+  knows no facts.
+- A sealed model account is final. The program is not: whoever holds
+  the upgrade authority can replace it.
+- The shape is fixed at build time, so each model has its own program.
+
+## Prior work
+
+Solana programs computed language models before SROK.
+
+- **solana-llm** (npm, February 2026). GPT-2 style, TinyStories-1M,
+  50,257 tokens, 32-bit weights. It ran on mainnet: 191 transactions
+  and about 165 million compute units per token, read from the chain
+  on 17 Dec 2026.
+- **SOLAMA CORE.** A 1.5B-parameter transformer computed by a Solana
+  program on a private validator. Its README states that all
+  inference ran locally.
+
+SROK needs about 1.9 million compute units per token, measured
+locally. The comparison is not like for like. Details and sources:
+[docs/others.md](docs/others.md).
 
 ## Next
 
-None of this is done yet.
+Not done:
 
-- Put SROK on devnet, then on mainnet, and measure fees and speed there.
-- Offer SROK on the [AgenC](https://agenc.ag) marketplace. SROK is not on it today, and whether a Solana program
-  can be listed there as an agent is not tested.
+- Devnet, then mainnet, with fees and latency measured there.
+- A listing on the [AgenC](https://agenc.ag) marketplace. Whether a
+  Solana program can be listed there as an agent is untested.
 
 ## Background
 
-SROK follows [Brok](https://brok.agenc.ag), the language model Tetsuo put on Bitcoin. Brok is stored on Bitcoin and
-runs in the browser. SROK runs inside a Solana program.
+SROK follows [Brok](https://brok.agenc.ag), the language model Tetsuo
+put on Bitcoin. Brok is stored on Bitcoin and runs in the browser.
+SROK runs inside a Solana program.
 
-- Tetsuo's posts on Brok: [the announcement](https://x.com/tetsuoai/status/2131659108952703337) and
-  [the details](https://x.com/tetsuoai/status/2131659566530392449)
-- The Brok tracker: [brok.agenc.ag](https://brok.agenc.ag)
+- [The announcement](https://x.com/tetsuoai/status/2131659108952703337)
+- [The details](https://x.com/tetsuoai/status/2131659566530392449)
 
-## Training data and license
+## Training
 
-Both models were trained from nothing on [TinyStories](https://huggingface.co/datasets/roneneldan/TinyStories)
-by Ronen Eldan and Yuanzhi Li, the GPT-4 version, license CDLA-Sharing-1.0. The data is not in this repo.
-How to repeat the training: [train/README.md](train/README.md).
+[TinyStories](https://huggingface.co/datasets/roneneldan/TinyStories)
+by Ronen Eldan and Yuanzhi Li, the GPT-4 version, CDLA-Sharing-1.0. The
+data is not in this repo. 2,717,248 stories, each truncated to 128
+tokens. 25,000 steps of 512 stories with AdamW, 500 steps of warm-up
+and a cosine schedule. 33 minutes for `srok-1m` and 106 minutes for
+`srok-3m` on one RTX 5080. To repeat it:
+[train/README.md](train/README.md).
 
-The code and the weights in this repo are under the [MIT license](LICENSE).
+## The map
 
-## What is where
-
-| Folder | What it is |
+| Folder | What is in it |
 | --- | --- |
-| [`program/`](program) | The part that runs on Solana. |
-| [`model/`](model) | The finished weights and their word pieces. |
-| [`client/`](client) | `ask`: put a prompt to SROK. |
-| [`train/`](train) | How the models were trained. |
-| [`tests/`](tests) | Checks that try to break it, and the cost measurement. |
-| [`docs/`](docs) | How it works, what it costs, who did this before. |
+| [`program/`](program) | `srok.c`, the build script, and the sBPF v3 wrapper. No Solana toolchain. |
+| [`model/`](model) | The weight files and their vocabularies, with SHA-256 sums. |
+| [`client/`](client) | `ask`: tokenizer, the five instructions, the local runtime. |
+| [`train/`](train) | PyTorch with the program's arithmetic: prepare, train, export, score. |
+| [`tests/`](tests) | The checks above and the cost measurement. |
+| [`docs/`](docs) | Arithmetic and layouts, costs by size, prior work, pinned packages. |
+
+## License
+
+Code and weights are under the [MIT License](LICENSE).
