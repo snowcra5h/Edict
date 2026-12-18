@@ -9,7 +9,7 @@ state, no floating point, no syscalls, no library. A `RUN` instruction
 executes the number of steps it is given and the conversation account
 keeps the position, so a token can span several transactions.
 
-The program is one freestanding C file of about 450 lines. Two models
+The program is one freestanding C file of about 500 lines. Two models
 ship with it, `srok-1m` (1,130,496 parameters) and `srok-3m`
 (3,072,000 parameters). Both were trained from scratch on the same
 integer grid the program computes on, so `model/*.bin` holds exactly
@@ -37,7 +37,7 @@ The robot tried to climb the tree. He tried and tried, but he could not
 reach it. He felt sad. He wanted to
 ```
 
-`srok-3m`: 7 tokens in, 60 out, 240 transactions, 308.4 million
+`srok-3m`: 7 tokens in, 60 out, 240 transactions, 308.7 million
 compute units, 0.0012 SOL in base fees.
 
 ```text
@@ -128,7 +128,9 @@ only the per-word row compares them.
    next, so a replayed or reordered transaction fails with error 4
    and changes nothing.
 6. **Weights can be sealed.** After `SEAL` every `WRITE` fails with
-   error 21, and `RUN` refuses a model that is not sealed.
+   error 21. `OPEN` refuses a model that is not sealed and binds the
+   conversation to the model, so `RUN` with any other model fails
+   with error 6.
 7. **Deterministic.** Greedy decoding, ties to the lower token id. The
    same weights and prompt give the same tokens on any machine.
 
@@ -138,12 +140,62 @@ Five instructions, selected by a leading u64:
 | --- | --- | --- |
 | 0 `RUN` | model, conversation (writable) | Runs the given number of steps. Anyone may send it. |
 | 1 `WRITE` | model (writable), owner (signer) | Writes weights at an offset. The signer of the initial write becomes the owner. |
-| 2 `SEAL` | model (writable), owner (signer) | Freezes the weights. |
-| 3 `OPEN` | conversation (writable), user (signer) | Starts a conversation from 1 to 127 prompt tokens. |
+| 2 `SEAL` | model (writable), owner (signer) | Freezes the weights. Optionally stores a token mint and a minimum balance. |
+| 3 `OPEN` | conversation (writable), user (signer), model, token account if the model has a mint | Starts a conversation from 1 to 127 prompt tokens. |
 | 4 `CLOSE` | conversation (writable), user (signer, writable) | Closes the account and returns the deposit. |
 
 Account layouts, the fixed-point formulas and the error codes are in
 [docs/how-it-works.md](docs/how-it-works.md).
+
+## Coins
+
+A model can be sealed to one token mint, such as a pump.fun coin.
+`SEAL` then stores the mint and a minimum balance in the model
+account, and only holders can open a conversation: `OPEN` takes the
+signer's token account as a fourth account. The program reads that
+account and makes no call into the token program. It refuses unless
+the account
+
+- is owned by SPL Token or Token-2022 and is an initialized token
+  account (error 41),
+- holds the model's mint (42),
+- belongs to the signer (43),
+- has at least the minimum, in the token's smallest unit (44).
+
+A coin's model sits at the system program's address with seed, made
+from the deployer, the leading 32 characters of the mint address and
+the program id. Whoever knows those three computes the address and
+reads mint and minimum from the account. One deployer has one model
+per coin.
+
+```sh
+cargo run --release --bin deploy -- --coin MINT --min 1000000000
+cargo run --release --bin ask -- --coin MINT --holding 1000000000 \
+  "Once upon a time"
+```
+
+Both commands run on the local runtime. `ask` creates the mint and
+the wallet's token account there through the runtime's Token-2022
+program. Without `--holding` the wallet has no token account and is
+refused.
+
+Tested in LiteSVM only, with mints and token accounts created by the
+SPL Token and Token-2022 programs that LiteSVM ships. The layout
+follows mainnet as read on 18 Dec 2026: the newest transactions of the
+pump.fun program touched 10 mints, all owned by Token-2022, and the
+six token accounts read were 170 bytes, which is the 165-byte account,
+a type byte and the immutable owner extension. No account from mainnet
+was run through the program.
+
+- The balance is read once, at `OPEN`. An open conversation runs to
+  its end after the balance drops, and a wallet can buy, open and
+  sell.
+- Only the token account passed in counts.
+- Reading is not gated. Anyone can read a conversation account, and
+  anyone can send `RUN` for it.
+- The program does not derive addresses. Another deployer can seal
+  another model to the same mint at another address, so a coin's model
+  is identified by mint and deployer together.
 
 ## Evidence
 
@@ -168,6 +220,12 @@ error code.
 - **Input.** Empty, oversized and out-of-vocabulary prompts are
   refused. `RUN` on a finished conversation fails with error 5, and
   `CLOSE` returns the whole deposit.
+- **Coins.** A holder with exactly the minimum opens a conversation
+  and gets the same answer. Refused are a wallet with no token account
+  or an empty one, a balance one unit below the minimum, a token
+  account of another coin, another wallet's token account, and an
+  account that no token program owns. SPL Token and Token-2022
+  accounts both pass, each only for its own coin's model.
 
 ## Cost
 
@@ -178,10 +236,10 @@ verified on a network. Priority fees and latency are not measured.
 
 | | srok-1m | srok-3m |
 | --- | ---: | ---: |
-| Compute units per token | 1.924 million | 4.925 million |
+| Compute units per token | 1.925 million | 4.930 million |
 | Compute units per parameter and token | 1.70 | 1.60 |
 | Transactions to upload the weights, once | 593 | 1,604 |
-| Transactions for 60 tokens | 87 to 97 | 233 to 257 |
+| Transactions for 60 tokens | 87 to 97 | 233 to 258 |
 | Base fees for 60 tokens | 0.00044 to 0.00049 SOL | 0.0012 to 0.0013 SOL |
 | Rent deposit, model account | 1.462 SOL | 3.962 SOL |
 | Rent deposit, one conversation | 0.228 SOL | 0.405 SOL |
@@ -257,7 +315,7 @@ and a cosine schedule. 33 minutes for `srok-1m` and 106 minutes for
 | --- | --- |
 | [`program/`](program) | `srok.c`, the build script, and the sBPF v3 wrapper. No Solana toolchain. |
 | [`model/`](model) | The weight files and their vocabularies, with SHA-256 sums. |
-| [`client/`](client) | `ask`: tokenizer, the five instructions, the local runtime. |
+| [`client/`](client) | `ask` and `deploy`: tokenizer, the five instructions, the local runtime. |
 | [`train/`](train) | PyTorch with the program's arithmetic: prepare, train, export, score. |
 | [`tests/`](tests) | The checks above and the cost measurement. |
 | [`docs/`](docs) | Arithmetic and layouts, costs by size, prior work, pinned packages. |
