@@ -16,7 +16,7 @@ A model can belong to a coin. Then only wallets that hold that coin
 can talk to it.
 
 **Status.** Tested in LiteSVM 0.13.1, an in-process Solana runtime, as
-sBPF v3. Not deployed to devnet or mainnet. The network run will be
+sBPF v3. The network run will be
 signed by `6G15Nh66omvN3adWJFBd2DyC8Jbqt1nfiWdSg4hw6SZu`.
 
 ## In technical terms
