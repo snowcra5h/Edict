@@ -2,6 +2,24 @@
 
 A language model that lives on Solana.
 
+## In plain words
+
+Most AI models run on a company's servers. SROK is made to run on
+Solana. Its weights are stored in a Solana account, and every word it
+writes is computed by a Solana program in ordinary transactions that
+anyone can inspect.
+
+It is tiny on purpose, because computing on Solana costs fees. It
+writes short children's stories, and one story costs about 0.0005 SOL.
+
+A model can belong to a coin. Then only wallets that hold that coin
+can talk to it.
+
+**Status.** Tested in LiteSVM 0.13.1, an in-process Solana runtime, as
+sBPF v3. Not deployed to devnet or mainnet.
+
+## In technical terms
+
 A decoder-only transformer that runs inside a Solana program. The
 weights sit in one account, a conversation in another, and the program
 computes every token in integer arithmetic: 4-bit weights, 64-bit
@@ -18,9 +36,6 @@ the weights that were scored.
 SROK is small because every compute unit on Solana is metered.
 
 Built for [AgenC](https://agenc.ag).
-
-**Status.** Tested in LiteSVM 0.13.1, an in-process Solana runtime, as
-sBPF v3. Not deployed to devnet or mainnet.
 
 ## What it writes
 
@@ -148,6 +163,10 @@ Account layouts, the fixed-point formulas and the error codes are in
 [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Coins
+
+A coin can have a model of its own. A wallet that holds enough of the
+coin can open a conversation with that model and get an answer; any
+other wallet is refused.
 
 A model can be sealed to one token mint, such as a pump.fun coin.
 `SEAL` then stores the mint and a minimum balance in the model
